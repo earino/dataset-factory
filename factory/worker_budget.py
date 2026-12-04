@@ -21,11 +21,14 @@ def completed_hours(record):
 def completed_charge(record, rate_key='rate_ceiling_eur'):
     hours = completed_hours(record)
     try:
-        rate = Decimal(str(record[rate_key]))
+        # Records without the requested rate key (legacy or synthetic) settle at the
+        # policy ceiling, which is never lower than the recorded provider rate.
+        raw = record.get(rate_key) or record.get('rate_ceiling_eur')
+        rate = Decimal(str(raw))
         if hours is None or not rate.is_finite() or rate <= 0:
             return None
         return rate * hours
-    except (KeyError, InvalidOperation, TypeError, ValueError):
+    except (InvalidOperation, TypeError, ValueError):
         return None
 
 
