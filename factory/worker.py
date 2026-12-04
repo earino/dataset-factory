@@ -342,7 +342,9 @@ def launch(root, job_path, config, cloud=None):
         end_month = datetime.fromtimestamp(expires + config["cleanup_grace_minutes"] * 60, timezone.utc).strftime("%Y-%m")
         months = sorted({month, end_month})
         for period in months:
-            usage = monthly_usage(records, period)
+            # Settle confirmed deletions at the recorded provider rate: the ceiling
+            # overstates Hetzner's billed rate by ~27% and blocked work with real headroom.
+            usage = monthly_usage(records, period, 'provider_hourly_eur')
             spent = Decimal(usage["charged_eur"])
             if spent + Decimal(proposal["reservation_eur"]) > cap:
                 if release_job or reserve == 0:

@@ -29,14 +29,19 @@ def completed_charge(record, rate_key='rate_ceiling_eur'):
         return None
 
 
-def monthly_usage(records, period):
-    """Charge full lifetime to both affected months, preserving boundary conservatism."""
+def monthly_usage(records, period, rate_key='rate_ceiling_eur'):
+    """Charge full lifetime to both affected months, preserving boundary conservatism.
+
+    ``rate_key='provider_hourly_eur'`` settles at the rate the launcher recorded from the
+    provider price API; the policy ceiling remains the conservative default and the basis
+    for new reservations.
+    """
     settled = reserved = Decimal('0')
     settled_jobs = reserved_jobs = 0
     for record in records:
         if period not in record['budget_months']:
             continue
-        charge = completed_charge(record)
+        charge = completed_charge(record, rate_key)
         if charge is None:
             reserved += Decimal(record['reservation_eur'])
             reserved_jobs += 1
