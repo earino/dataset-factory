@@ -233,13 +233,15 @@ class Store:
 
     def eligible(self, now=None):
         now = time.time() if now is None else now
-        # Resume existing attempts first, then finish releases/reviews before
-        # spending on more construction or discovery. Waiting tasks still yield.
+        # Resume existing attempts first, then serve the work that has waited longest
+        # (next_run), then stage priority. Ordering by stage among running attempts let
+        # dozens of budget-blocked builds outrank every discover candidate forever.
         with self.connect() as db:
             rows = db.execute('''SELECT c.* FROM candidates c
                 LEFT JOIN attempts a ON a.candidate=c.id AND a.status='running'
                 WHERE c.stage IN ('discover','build','evaluate','publish') AND c.next_run<=?
                 ORDER BY CASE WHEN a.id IS NULL THEN 1 ELSE 0 END,
+                    c.next_run,
                     CASE c.stage WHEN 'publish' THEN 0 WHEN 'evaluate' THEN 1
                          WHEN 'build' THEN 2 ELSE 3 END, c.updated, c.id''', (now,))
             return [self.candidate(row) for row in rows]
