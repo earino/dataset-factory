@@ -11,6 +11,7 @@ from .model_tasks import ModelTasks, BudgetWait, TaskFailure
 from .state import Store, STAGES, record_semantic_repair, REVIEW_CONTRACT_FAILURE
 from . import construction, task_prompts, worker, worker_artifacts
 from .reconciliation import advance_worker
+from .header_probe import probe_source
 
 
 def validate_source(value):
@@ -181,8 +182,15 @@ class Driver:
                 access_research = data.get('pending_access_research')
                 if access_research:
                     failure = {'latest_failure': failure, 'source_access_research': access_research}
+                observed = None
+                if not text_draft:
+                    try:
+                        observed = probe_source(data['source'])
+                    except Exception:                                   # probe is advisory only
+                        observed = None
                 prompt = (task_prompts.construction_json_repair(text_draft['response'], text_draft['failure'])
-                          if text_draft else task_prompts.construction(data['source'], example, failure, previous))
+                          if text_draft else task_prompts.construction(data['source'], example, failure, previous,
+                                                                       observed=observed))
                 # A saved paid proposal rejected only by the former group/name
                 # mismatch can proceed once the corrected contract validates it.
                 # It still needs worker qualification and semantic review.
