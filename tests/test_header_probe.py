@@ -54,6 +54,14 @@ class HeaderProbeTests(unittest.TestCase):
                 patch('factory.header_probe.urllib.request.urlopen', side_effect=OSError('down')):
             self.assertIsNone(header_probe.probe_source(self.source()))
 
+    def test_zip_member_header_is_read(self):
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('companies.csv', 'id,name,date\n1,a,2020-01-01')
+        self.assertEqual('id,name,date', header_probe.zip_header(buffer.getvalue()))
+
     def test_construction_prompt_carries_the_observed_header(self):
         plain = construction({'source': {'urls': ['https://example.com/data.csv']}}, {})
         self.assertNotIn('observed_header', plain)

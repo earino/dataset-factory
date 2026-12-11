@@ -292,6 +292,20 @@ class Store:
             if not attempt or attempt['status'] != 'running':
                 raise FactoryError('Cannot finish an inactive attempt')
             stage = attempt['stage']
+            if status == 'retry':
+                # A failure that repeats verbatim carries no new evidence; another paid
+                # attempt would only re-run the same class of error. Defer with history.
+                previous = db.execute(
+                    "SELECT result FROM attempts WHERE candidate=? AND stage=? AND status='retry' "
+                    "ORDER BY started DESC LIMIT 1", (attempt['candidate'], stage)).fetchone()
+                try:
+                    prior_reason = json.loads(previous['result']).get('reason') if previous else None
+                except (TypeError, ValueError):
+                    prior_reason = None
+                if prior_reason and prior_reason == outcome.get('reason'):
+                    status = 'defer'
+                    outcome = {**outcome, 'status': 'defer',
+                               'reason': 'Repeated identical failure: ' + str(outcome.get('reason'))[:800]}
             if status == 'repair' and stage != 'evaluate':
                 raise FactoryError('Only semantic evaluation can request reconstruction')
             # Model/startup failures and real construction failures have separate

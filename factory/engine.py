@@ -87,7 +87,12 @@ class Driver:
         for other in Store(self.root).listing():
             if other['id'] != candidate['id'] and other['data'].get('source', {}).get('dataset_id') == source['dataset_id']:
                 return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
-        data['source'] = source; save(data)
+        data['source'] = source
+        try:
+            data['observed_header'] = probe_source(source)
+        except Exception:                                       # advisory evidence only
+            data['observed_header'] = None
+        save(data)
         return {'status': 'done', 'reason': 'Source researched with access, terms and task evidence'}
 
     def build(self, candidate, attempt, data, save):
@@ -182,8 +187,8 @@ class Driver:
                 access_research = data.get('pending_access_research')
                 if access_research:
                     failure = {'latest_failure': failure, 'source_access_research': access_research}
-                observed = None
-                if not text_draft:
+                observed = data.get('observed_header') or None
+                if not text_draft and not (observed or {}).get('header'):
                     try:
                         observed = probe_source(data['source'])
                     except Exception:                                   # probe is advisory only
