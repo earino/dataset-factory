@@ -79,6 +79,53 @@ def manifest(root, record, api):
     return value
 
 
+def collected_paths(root):
+    """Every compact worker artifact currently retained on the coordinator."""
+    runtime = Path(root) / '.factory'
+    files = set(runtime.glob('*/result.json')) | set(runtime.glob('*/staging-manifest.json'))
+    files.update(p for folder in runtime.glob('*/output') for p in folder.rglob('*') if p.is_file())
+    return files
+
+
+def prune_collected(root, days=7, now=None):
+    """Delete retained worker outputs for jobs deleted more than ``days`` ago.
+
+    Releases, audits and the job ledger remain authoritative; these are the
+    coordinator's working copies. Returns the number of files removed.
+    """
+    import datetime
+    import json
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=days)
+    runtime = Path(root) / '.factory'
+    removed = 0
+    for path in collected_paths(root):
+        parts = path.relative_to(runtime).parts
+        if not parts:
+            continue
+        record_path = Path(root) / 'jobs' / f'{parts[0]}.json'
+        if not record_path.is_file():
+            continue
+        try:
+            record = json.loads(record_path.read_text())
+            deleted = datetime.datetime.fromisoformat(str(record.get('deleted_at')).replace('Z', '+00:00'))
+        except (ValueError, TypeError):
+            continue
+        if record.get('status') != 'deleted' or deleted >= cutoff:
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            pass
+    for output in runtime.glob('*/output'):
+        try:
+            output.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
 def collect_small(root, record, logical, api):
     if not logical.startswith('output/') or Path(logical).suffix not in ('.json', '.md', '.txt', '.py', '.sh'):
         raise FactoryError('Only compact metadata/code may be collected; no bulk data')
@@ -92,14 +139,14 @@ def collect_small(root, record, logical, api):
     if len(pins) != 1 or any(pins[0][k] != entry[k] for k in ('size', 'sha256')):
         raise FactoryError('Compact output differs from collected result')
     path = safe_path(Path(root) / '.factory' / record['job']['id'], logical)
-    runtime = Path(root) / '.factory'
-    files = set(runtime.glob('*/result.json')) | set(runtime.glob('*/staging-manifest.json'))
-    files.update(p for folder in runtime.glob('*/output') for p in folder.rglob('*') if p.is_file())
-    total = sum(p.stat().st_size for p in files if p != path)
+    # Retained worker outputs are working copies; expire old ones before charging
+    # the budget so a lifetime total can never wedge collection.
+    prune_collected(root)
+    total = sum(p.stat().st_size for p in collected_paths(root) if p != path)
     from .common import read_json
     config_path = Path(root) / 'config/local.json'
-    cap = read_json(config_path).get('max_coordinator_reports_bytes', 20 * 1024**2) if config_path.exists() else 20 * 1024**2
-    if total + entry['size'] > min(cap, 20 * 1024**2):
+    cap = read_json(config_path).get('max_coordinator_reports_bytes', 512 * 1024**2) if config_path.exists() else 512 * 1024**2
+    if total + entry['size'] > cap:
         raise FactoryError('Coordinator collected-report budget exhausted')
     return download_small(record['staging_repo'], entry, path)
 

@@ -49,7 +49,16 @@ def main():
         print("Scout sweep returned unparseable output for %s: %s" % (PROJECT, (raw or err)[:800]))
         return 1
 
-    if data.get("deleted_servers") or data.get("deleted_primary_ips") or data.get("errors"):
+    removed = 0
+    try:
+        sys.path.insert(0, ROOT)
+        from factory.worker_artifacts import prune_collected
+        removed = prune_collected(ROOT)
+    except Exception as exc:                                    # cleanup must not break the sweep
+        print("Scout collected-output prune skipped: %s" % str(exc)[:200])
+
+    if data.get("deleted_servers") or data.get("deleted_primary_ips") or data.get("errors") or removed:
+        data['pruned_collected_files'] = removed
         print("Scout sweep for %s: %s" % (PROJECT, json.dumps(data, sort_keys=True)))
 
     return 0
