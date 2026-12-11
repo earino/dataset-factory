@@ -49,6 +49,11 @@ def tick(root, driver, *, max_attempts=3, prepare=None):
         # Drivers checkpoint stable operation identities through save before calls.
         # An unhandled crash leaves this attempt running; the next tick resumes it.
         outcome = driver.execute(candidate, attempt, lambda data: store.save(attempt['id'], data))
-        current = store.finish(attempt['id'], outcome, max_attempts=max_attempts)
+        stage_cap = 8
+        policy_path = root / 'config/pipeline.json'
+        if policy_path.is_file():
+            stage_cap = int(read_json(policy_path).get('max_stage_attempts', 8))
+        current = store.finish(attempt['id'], outcome, max_attempts=max_attempts,
+                               max_stage_attempts=stage_cap)
         return {'status': outcome['status'], 'candidate': current['id'],
                 'stage': current['stage'], 'attempt': attempt['id'], 'reason': current['reason']}

@@ -1,5 +1,6 @@
 """Small transactional operational store; research/code remain in Git."""
 from contextlib import contextmanager
+import datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -278,7 +279,7 @@ class Store:
             db.execute('UPDATE candidates SET data=?,updated=? WHERE id=?',
                        (encoded(data), time.time(), attempt['candidate']))
 
-    def finish(self, attempt_id, outcome, *, max_attempts=3, now=None):
+    def finish(self, attempt_id, outcome, *, max_attempts=3, max_stage_attempts=8, now=None):
         stamp = time.time() if now is None else now
         status = outcome['status']
         if status not in ('done', 'waiting', 'retry', 'reject', 'defer', 'repair'):
@@ -301,6 +302,23 @@ class Store:
                                for row in db.execute(
                                    "SELECT result FROM attempts WHERE candidate=? AND stage=? AND status='retry'",
                                    (attempt['candidate'], stage)))
+            # One stage must not consume two full scope allowances. Count every
+            # retry for the stage, ignoring a revival boundary when one is recorded.
+            row = db.execute('SELECT data FROM candidates WHERE id=?', (attempt['candidate'],)).fetchone()
+            try:
+                candidate_data = json.loads(row['data']) if row else {}
+            except ValueError:
+                candidate_data = {}
+            since = 0.0
+            revived = candidate_data.get('revived_at')
+            if isinstance(revived, str):
+                try:
+                    since = datetime.datetime.fromisoformat(revived.replace('Z', '+00:00')).timestamp()
+                except ValueError:
+                    since = 0.0
+            total = 1 + db.execute(
+                "SELECT COUNT(*) FROM attempts WHERE candidate=? AND stage=? AND status='retry' AND started>=?",
+                (attempt['candidate'], stage, since)).fetchone()[0]
             if stage == 'evaluate' and scope == 'task':
                 # Historical format failures were incorrectly recorded as dataset
                 # rejections. They still consume the normal bounded review allowance.
@@ -312,7 +330,8 @@ class Store:
                 stage = NEXT[stage]
             elif status == 'reject':
                 stage = 'rejected'
-            elif status == 'defer' or (status == 'retry' and failures >= max_attempts):
+            elif status == 'defer' or (status == 'retry' and
+                                       (failures >= max_attempts or total >= max_stage_attempts)):
                 stage = 'deferred'
             elif status == 'repair':
                 repairs = 1 + db.execute("SELECT COUNT(*) FROM attempts WHERE candidate=? AND stage='evaluate' "
@@ -320,7 +339,9 @@ class Store:
                 stage = 'deferred' if repairs >= max_attempts else 'build'
             reason = outcome.get('reason', '')
             if stage == 'deferred' and status == 'retry':
-                reason = 'Attempt limit reached: ' + reason
+                limit = ('Stage attempt limit reached (%d)' % total
+                         if total >= max_stage_attempts else 'Attempt limit reached')
+                reason = limit + ': ' + reason
             elif stage == 'deferred' and status == 'repair':
                 reason = 'Semantic repair limit reached: ' + reason
             delay = max(0, float(outcome.get('delay', 30 if status == 'waiting' else 60)))
