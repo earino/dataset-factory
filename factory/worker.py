@@ -156,8 +156,8 @@ def validate(job, config):
         raise FactoryError("This first version supports one worker at a time")
     if not 1 <= config["max_report_bytes"] <= REPORT_LIMIT:
         raise FactoryError("Report limit must be at most 256 KiB")
-    if not 1 <= config["max_coordinator_reports_bytes"] <= 20 * 1024 * 1024:
-        raise FactoryError("Coordinator reports must be capped at 20 MiB")
+    if not 1 <= config["max_coordinator_reports_bytes"] <= 1024 * 1024 * 1024:
+        raise FactoryError("Coordinator reports budget must be between 1 byte and 1 GiB")
     if not 15 <= config["cleanup_grace_minutes"] <= 60:
         raise FactoryError("Cleanup grace must be 15–60 minutes")
     rate = number(config["server_types"][job["server_type"]], "hourly rate ceiling")
