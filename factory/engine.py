@@ -61,6 +61,10 @@ class Driver:
             if job and not record.exists() and isinstance(exc, FactoryError) and not isinstance(exc, TaskFailure):
                 return {'status': 'waiting', 'reason': str(exc)[:1000], 'delay': 300}
             reason = str(exc)[:4000]
+            if reason == 'Repair must return changed construction fields only':
+                data['failure'] = {'stage': candidate['stage'], 'attempt': attempt['id'], 'reason': reason}
+                save(data)
+                return {'status': 'defer', 'reason': 'Repair returned an invalid envelope: ' + reason}
             previous = data.get('failure') or {}
             if (previous.get('stage') == candidate['stage'] and previous.get('reason') == reason
                     and previous.get('attempt') != attempt['id']):
@@ -337,7 +341,9 @@ def seed(root, policy):
     store.reconcile_completed_json()
     store.resume_admitted_tasks(lambda: wrapper(root).run_gate()[0])
     rows = store.listing()
-    pending = sum(c['stage'] in STAGES for c in rows)
+    # Build candidates wait on the monthly worker allowance for weeks; counting them
+    # here starved discovery completely. Bound the discovery/review side instead.
+    pending = sum(c['stage'] in ('discover', 'evaluate', 'publish') for c in rows)
     focuses = ('Public infrastructure or environmental operations, with independent observations',
                'A different domain: institutions, commerce, transportation or public services')
     index = len(rows) + 1
