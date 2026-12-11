@@ -14,7 +14,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 MAX_BYTES = 65536
-MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 12
 
 
@@ -27,8 +27,8 @@ def zip_header(data):
             if not members:
                 return None
             member = min(members, key=lambda m: m.file_size)
-            if member.file_size > 2 * 1024 * 1024:
-                return None
+            # Read the first line as a stream; a large member is fine because the
+            # read is bounded, not the member.
             with archive.open(member) as handle:
                 line = handle.readline(4096)
             return line.decode('utf-8', errors='replace').lstrip('\ufeff').strip()[:2000] or None
