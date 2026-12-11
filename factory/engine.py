@@ -60,7 +60,16 @@ class Driver:
             # allowance/configuration; they do not spend further model attempts.
             if job and not record.exists() and isinstance(exc, FactoryError) and not isinstance(exc, TaskFailure):
                 return {'status': 'waiting', 'reason': str(exc)[:1000], 'delay': 300}
-            data['failure'] = {'stage': candidate['stage'], 'attempt': attempt['id'], 'reason': str(exc)[:4000]}
+            reason = str(exc)[:4000]
+            previous = data.get('failure') or {}
+            if (previous.get('stage') == candidate['stage'] and previous.get('reason') == reason
+                    and previous.get('attempt') != attempt['id']):
+                # The same failure verbatim means another paid attempt would repeat it.
+                data['failure'] = {'stage': candidate['stage'], 'attempt': attempt['id'], 'reason': reason,
+                                   'repeated_from': previous.get('attempt')}
+                save(data)
+                return {'status': 'defer', 'reason': 'Repeated identical failure: ' + reason[:800]}
+            data['failure'] = {'stage': candidate['stage'], 'attempt': attempt['id'], 'reason': reason}
             save(data)
             return {'status': 'retry', 'reason': str(exc)[:1000]}
 
