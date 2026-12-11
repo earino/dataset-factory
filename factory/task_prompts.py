@@ -169,6 +169,12 @@ This is the write-only phase: no tools are available. Use the supplied source
 research, field evidence, previous code and failure diagnostics. Produce the
 complete code proposal now; do not repeat source discovery or claim to have read
 additional documentation. State missing semantic evidence honestly in construction_notes.
+The quality object must pass the existing checks: set quality.features_documented_at
+to exactly "prediction_time"; declare quality.vintage as {"kind": one of
+as_of|current_snapshot|mixed, "evidence": ...} and quality.selection as
+{"kind": "prediction_time", "evidence": ...}; and give quality.contract.limitations
+a non-empty value. A declaration without publisher evidence fails: say what
+supports each one.
 Return ONLY a JSON object. For a first construction use:
 {"build_py":"complete Python source", "quality":{...},
 "references":{"persistence_column":null,"persistence_direction":1,"entity_columns":[]},

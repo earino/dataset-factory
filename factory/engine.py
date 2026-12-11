@@ -279,8 +279,20 @@ class Driver:
                     diagnostics[name] = worker_artifacts.collect_json(self.root, record, 'output/' + name, api)
             data['failure'] = {'stage': 'build', 'diagnostics': diagnostics, 'worker': result['report']}
             save(data)
+            detail = ''
+            report = diagnostics.get('qualification.json')
+            if isinstance(report, dict):
+                failed = [c for c in (report.get('results') or report.get('failed_checks') or [])
+                          if isinstance(c, dict) and c.get('ok') is False]
+                if failed:
+                    detail = ': %s — %s' % (failed[0].get('check'), str(failed[0].get('detail'))[:300])
+            if not detail and diagnostics.get('failure.json'):
+                failure = diagnostics['failure.json']
+                message = failure.get('error') if isinstance(failure, dict) else failure
+                if message:
+                    detail = ': ' + str(message)[:300]
             return {'status': 'retry', 'retry_scope': 'worker',
-                    'reason': 'Construction/qualification failed; artifacts preserved and worker deleted'}
+                    'reason': 'Construction/qualification failed' + detail}
         data['evidence'] = {name: worker_artifacts.collect_json(self.root, record, 'output/' + name, api)
                             for name in ('MANIFEST.json', 'qualification.json', 'evaluation.json', 'source-checks.json', 'SOURCES.json', 'LICENSE-EVIDENCE.json')}
         save(data)
