@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .common import FactoryError, identifier, read_json
 from .model_tasks import ModelTasks, BudgetWait, TaskFailure
+from . import terms_capture
 from .state import Store, STAGES, record_semantic_repair, REVIEW_CONTRACT_FAILURE
 from . import construction, task_prompts, worker, worker_artifacts
 from .reconciliation import advance_worker
@@ -100,6 +101,13 @@ class Driver:
         for other in Store(self.root).listing():
             if other['id'] != candidate['id'] and other['data'].get('source', {}).get('dataset_id') == source['dataset_id']:
                 return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
+        evidence = terms_capture.capture(self.root, source)
+        data['terms_evidence'] = evidence
+        if evidence.get('ok') and not evidence.get('match'):
+            raise TaskFailure('Terms excerpt does not appear verbatim in the captured publisher '
+                              'document; quote one contiguous sentence exactly as the page writes it '
+                              '(no paraphrase, no added framing such as "This work is licensed under"), '
+                              'or correct terms_url')
         data['source'] = source
         try:
             data['observed_header'] = probe_source(source)
@@ -256,8 +264,10 @@ class Driver:
         # The replacement queue owns its own priority. Historical packaged records
         # are preserved, not imported as live queue blockers or auto-approved.
         config['release_preempts'] = False
+        evidence = data.get('terms_evidence') or {}
+        terms_path = self.root / evidence['path'] if evidence.get('ok') and evidence.get('path') else None
         path = construction.assemble(self.root, attempt['id'], data['source'], data['construction'],
-                                     self.policy['worker'], config)
+                                     self.policy['worker'], config, terms_path=terms_path)
         data['job'] = {'id': attempt['id'], 'file': str(path.relative_to(self.root))}; save(data)
         record_path = self.root / 'jobs' / (attempt['id'] + '.json')
         if not record_path.exists():

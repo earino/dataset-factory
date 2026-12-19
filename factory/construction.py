@@ -183,7 +183,7 @@ def validate(response, *, declarations=True):
     return response
 
 
-def assemble(root, job_id, source, response, settings, worker_config):
+def assemble(root, job_id, source, response, settings, worker_config, terms_path=None):
     root = Path(root)
     recorded = (root / 'jobs' / (job_id + '.json')).exists()
     # Newly added preflight must never prevent collection of an already paid job.
@@ -206,6 +206,8 @@ def assemble(root, job_id, source, response, settings, worker_config):
     (target / 'build.py').write_text(response['build_py'])
     write_json(target / 'construction.json', {k: v for k, v in response.items() if k != 'build_py'})
     write_json(target / 'source.json', source)
+    if terms_path and Path(terms_path).is_file():
+        shutil.copyfile(terms_path, target / 'publisher-terms.snapshot')
     (target / 'requirements.txt').write_text(REQUIREMENTS)
     for name in FILES:
         shutil.copyfile(root / 'workers' / name, target / name)

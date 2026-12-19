@@ -1,6 +1,7 @@
 """Reproducible public source downloads, with bounded transport retries."""
 import hashlib
 import html
+import io
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -24,10 +25,14 @@ def excerpt_match(text, excerpt):
     def normalize(value):
         value = ' '.join(html.unescape(value).split())
         return re.sub(r'\s+([,;:.!?])', r'\1', value)
-    text, excerpt = normalize(text), normalize(excerpt)
+
+    def clean(value):
+        # Protect ellipses before tightening punctuation, or '...' becomes '....'.
+        return normalize((value or '').replace('...', ' … '))
+    text, excerpt = clean(text), clean(excerpt)
     if excerpt and excerpt in text:
         return 'contiguous'
-    spans = [span.strip() for span in re.split(r'\.{3}|…', excerpt) if span.strip()]
+    spans = [span.strip() for span in excerpt.split('…') if span.strip()]
     if len(spans) < 2:
         return None
     offset = 0
@@ -39,29 +44,47 @@ def excerpt_match(text, excerpt):
     return 'ordered-verbatim-spans-with-explicit-omissions'
 
 
+def extract_text(raw):
+    if raw.startswith(b'%PDF-'):
+        from pypdf import PdfReader
+        return '\n'.join(page.extract_text() or '' for page in PdfReader(io.BytesIO(raw)).pages)
+
+    class Text(HTMLParser):
+        def __init__(self): super().__init__(); self.parts = []
+
+        def handle_data(self, data): self.parts.append(data)
+
+    parser = Text(); parser.feed(raw.decode('utf-8', errors='replace'))
+    return ' '.join(parser.parts)
+
+
 def capture_terms(source, cache):
     """Capture publisher evidence and establish that the quoted grant is present.
 
-    Presence is mechanical; applicability/compatibility remains semantic review.
+    The coordinator captures the terms document at discovery and ships those
+    bytes in the bundle. Verify against that snapshot, so a reformatted or
+    script-rendered live page cannot invalidate a quote that was already
+    verified. Documentation is best-effort. Presence is mechanical;
+    applicability/compatibility remains semantic review.
     """
     try:
-        terms = fetch(source['terms_url'], cache, 'publisher-terms.snapshot')
-        documentation = fetch(source['documentation_url'], cache, 'publisher-documentation.snapshot')
-        raw = terms.read_bytes()
-        if raw.startswith(b'%PDF-'):
-            from pypdf import PdfReader
-            text = '\n'.join(page.extract_text() or '' for page in PdfReader(terms).pages)
+        local = Path('publisher-terms.snapshot')
+        if local.is_file():
+            terms, origin = local, 'discovery snapshot'
         else:
-            class Text(HTMLParser):
-                def __init__(self): super().__init__(); self.parts = []
-                def handle_data(self, data): self.parts.append(data)
-            parser = Text(); parser.feed(raw.decode('utf-8', errors='replace'))
-            text = ' '.join(parser.parts)
-        match = excerpt_match(text, source['terms_excerpt'])
+            terms, origin = fetch(source['terms_url'], cache, 'publisher-terms.snapshot'), 'live fetch'
+        match = excerpt_match(extract_text(terms.read_bytes()), source['terms_excerpt'])
         if not match:
             raise TermsEvidenceError('The claimed terms excerpt is absent from the captured publisher document')
+        try:
+            documentation = fetch(source['documentation_url'], cache, 'publisher-documentation.snapshot')
+        except Exception:
+            documentation = None
         return {'ok': True, 'terms_url': source['terms_url'], 'terms_sha256': sha(terms),
-                'documentation_url': source['documentation_url'], 'documentation_sha256': sha(documentation),
+                'terms_origin': origin,
+                'documentation_url': source['documentation_url'],
+                'documentation_sha256': sha(documentation) if documentation else None,
+                'documentation_captured': documentation is not None,
                 'quoted_excerpt': source['terms_excerpt'], 'excerpt_found': True, 'excerpt_match': match,
                 'scope': 'Captured publisher bytes and quote presence; semantic applicability reviewed separately'}
     except TermsEvidenceError:
