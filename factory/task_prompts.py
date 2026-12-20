@@ -13,6 +13,10 @@ Avoid data requiring accounts, unverifiable redistribution, sensitive personal
 information, or a complicated multi-agency join. This is source selection, not
 an invitation to create infrastructure or validation requirements.
 
+Name the exact source columns for the target, its positive values, the independent
+event and the time axis. A coordinator samples the download before any build: a
+source with too few positives, or positives not clustered by the event key, is
+deferred. Use the download's real header, not a guessed name.
 The existing benchmark consumes a binary target and train/eval/holdout CSVs.
 Pick a substantive question with enough independent events in chronological
 splits. State the decision instant and which fields are actually available then.
@@ -43,6 +47,10 @@ Return ONLY a JSON object:
    "citation": "publisher suggested citation or empty if none", "redistribution": true},
  "task": {"question": "...", "decision_user": "...", "prediction_time": "...",
    "target": "precise binary label rule", "outcome_horizon": "...",
+   "target_column": "exact source column the target is derived from",
+   "positive_values": ["exact source values that mean the event happened"],
+   "event_key": "exact column identifying the independent event or entity",
+   "time_column": "exact column holding the decision or observation date",
    "features": [{"name": "...", "meaning": "...", "availability": "...", "evidence_url": "..."}],
    "population": "eligibility using information at the decision instant",
    "split_policy": "fixed chronological boundaries and any embargo",

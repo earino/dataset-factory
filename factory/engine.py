@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from .common import FactoryError, identifier, read_json
 from .model_tasks import ModelTasks, BudgetWait, TaskFailure
-from . import terms_capture
+from . import feasibility, terms_capture
 from .state import Store, STAGES, record_semantic_repair, REVIEW_CONTRACT_FAILURE
 from . import construction, task_prompts, worker, worker_artifacts
 from .reconciliation import advance_worker
@@ -31,9 +31,13 @@ def validate_source(value):
         parsed = urlsplit(url)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
             raise TaskFailure('Source evidence requires public HTTPS URLs without credentials')
-    for key in ('question', 'prediction_time', 'target', 'features', 'population', 'split_policy', 'usefulness'):
+    for key in ('question', 'prediction_time', 'target', 'features', 'population', 'split_policy', 'usefulness',
+                'target_column', 'event_key', 'time_column'):
         if not value.get('task', {}).get(key):
             raise TaskFailure('Incomplete prediction task: ' + key)
+    positives = value.get('task', {}).get('positive_values')
+    if not isinstance(positives, list) or not positives:
+        raise TaskFailure('Incomplete prediction task: positive_values')
     if not value.get('evidence') or not isinstance(value.get('limitations'), list):
         raise TaskFailure('Source evidence or limitations are missing')
     return True
@@ -101,6 +105,10 @@ class Driver:
         for other in Store(self.root).listing():
             if other['id'] != candidate['id'] and other['data'].get('source', {}).get('dataset_id') == source['dataset_id']:
                 return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
+        plan = feasibility.assess(source)
+        data['feasibility'] = plan
+        if plan.get('status') == 'infeasible':
+            return {'status': 'defer', 'reason': 'Source infeasible: ' + plan['reason']}
         evidence = terms_capture.capture(self.root, source)
         data['terms_evidence'] = evidence
         if evidence.get('ok') and not evidence.get('match'):
