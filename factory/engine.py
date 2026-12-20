@@ -108,6 +108,7 @@ class Driver:
         plan = feasibility.assess(source)
         data['feasibility'] = plan
         if plan.get('status') == 'infeasible':
+            save(data)                                          # keep the measured evidence
             return {'status': 'defer', 'reason': 'Source infeasible: ' + plan['reason']}
         evidence = terms_capture.capture(self.root, source)
         data['terms_evidence'] = evidence
