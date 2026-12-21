@@ -44,6 +44,11 @@ def validate_source(value):
 
 
 class Driver:
+    def gate(self):
+        from .audit_model_session import wrapper
+        allowed, _, reason = wrapper(self.root).run_gate()
+        return allowed, reason
+
     def __init__(self, root, policy, model=None):
         self.root = Path(root)
         self.policy = policy
@@ -390,5 +395,6 @@ def run(root, policy):
     from .pipeline import tick
     if policy.get('enabled') is not True:
         return {'status': 'disabled', 'reason': 'Replacement controller has not been enabled'}
-    return tick(root, Driver(root, policy), max_attempts=policy['max_attempts'],
-                prepare=lambda: seed(root, policy))
+    driver = Driver(root, policy)
+    return tick(root, driver, max_attempts=policy['max_attempts'],
+                prepare=lambda: seed(root, policy), gate=driver.gate)

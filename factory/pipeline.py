@@ -56,12 +56,17 @@ def recover_interrupted(store, minutes=30, now=None):
     return closed
 
 
-def tick(root, driver, *, max_attempts=3, prepare=None):
+def tick(root, driver, *, max_attempts=3, prepare=None, gate=None):
     with controller_lock(root) as acquired:
         if not acquired:
             return {'status': 'busy'}
         if prepare is not None:
             prepare()
+        if gate is not None:
+            allowed, reason = gate()
+            if not allowed:
+                # Do not park one candidate per minute while the budget is held.
+                return {'status': 'waiting', 'reason': reason}
         store = Store(root)
         recover_interrupted(store, 30)
         candidates = store.eligible()

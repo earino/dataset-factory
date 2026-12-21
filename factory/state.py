@@ -212,7 +212,7 @@ class Store:
             waiting = []
             for row in db.execute("""SELECT c.id,a.id AS attempt,a.result FROM candidates c
                     JOIN attempts a ON a.candidate=c.id AND a.stage=c.stage
-                    WHERE a.status='running' AND c.next_run>?""", (time.time(),)):
+                    WHERE a.status IN ('running','waiting') AND c.next_run>?""", (time.time(),)):
                 folder = self.root / '.factory/model-tasks' / identifier(row['attempt'])
                 # ModelTasks creates this directory before admission, and writes
                 # attempt.json before calling the model. Never replay paid work.
@@ -239,9 +239,9 @@ class Store:
         # dozens of budget-blocked builds outrank every discover candidate forever.
         with self.connect() as db:
             rows = db.execute('''SELECT c.* FROM candidates c
-                LEFT JOIN attempts a ON a.candidate=c.id AND a.status='running'
+                LEFT JOIN attempts a ON a.candidate=c.id AND a.status IN ('running','waiting')
                 WHERE c.stage IN ('discover','build','evaluate','publish') AND c.next_run<=?
-                ORDER BY CASE WHEN a.id IS NULL THEN 1 ELSE 0 END,
+                ORDER BY CASE WHEN a.status='running' THEN 0 WHEN a.status='waiting' THEN 1 ELSE 2 END,
                     c.next_run,
                     CASE c.stage WHEN 'publish' THEN 0 WHEN 'evaluate' THEN 1
                          WHEN 'build' THEN 2 ELSE 3 END, c.updated, c.id''', (now,))
@@ -253,11 +253,16 @@ class Store:
             candidate = db.execute('SELECT * FROM candidates WHERE id=?', (candidate_id,)).fetchone()
             if not candidate or candidate['stage'] not in STAGES:
                 raise FactoryError('Candidate is not actionable')
-            prior = db.execute("SELECT * FROM attempts WHERE candidate=? AND status='running'",
+            prior = db.execute("SELECT * FROM attempts WHERE candidate=? AND status IN ('running','waiting')",
                                (candidate_id,)).fetchone()
             if prior:
                 if prior['stage'] != candidate['stage']:
                     raise FactoryError('Attempt and candidate stages disagree')
+                if prior['status'] == 'waiting':
+                    # Resume the same attempt identity; it was parked on a budget
+                    # hold, not left behind by a dead process.
+                    db.execute("UPDATE attempts SET status='running', started=? WHERE id=?", (time.time(), prior['id']))
+                    return dict(db.execute('SELECT * FROM attempts WHERE id=?', (prior['id'],)).fetchone())
                 return dict(prior)
             ordinal = db.execute('SELECT COUNT(*) FROM attempts WHERE candidate=? AND stage=?',
                                  (candidate_id, candidate['stage'])).fetchone()[0] + 1
@@ -349,7 +354,7 @@ class Store:
                        (stage, stamp, stamp + delay if status in ('waiting', 'retry') else 0,
                         reason, attempt['candidate']))
             db.execute('UPDATE attempts SET status=?,finished=?,result=? WHERE id=?',
-                       ('running' if status == 'waiting' else status,
+                       ('waiting' if status == 'waiting' else status,
                         None if status == 'waiting' else stamp, encoded(outcome), attempt_id))
         return self.get(attempt['candidate'])
 
