@@ -1,7 +1,9 @@
 """One deterministic scheduler tick. No model decides transitions or closeout."""
 from contextlib import contextmanager
 import fcntl
+import json
 import os
+import time
 from pathlib import Path
 
 from .common import FactoryError, read_json
@@ -34,6 +36,26 @@ def controller_lock(root):
         yield True
 
 
+def recover_interrupted(store, minutes=30, now=None):
+    """Close attempts whose process died, so one crash cannot block the queue."""
+    stamp = time.time() if now is None else now
+    cutoff = stamp - minutes * 60
+    closed = 0
+    with store.connect() as db:
+        rows = db.execute("SELECT id, candidate FROM attempts WHERE status='running' AND started < ?",
+                          (cutoff,)).fetchall()
+        for row in rows:
+            db.execute("UPDATE attempts SET status='defer', finished=?, result=? "
+                       "WHERE id=? AND status='running'",
+                       (stamp, json.dumps({'status': 'defer',
+                                           'reason': 'Interrupted: no result recorded (process ended)'}),
+                        row['id']))
+            db.execute("UPDATE candidates SET stage='deferred', updated=?, next_run=0, reason=? WHERE id=?",
+                       (stamp, 'Interrupted: no result recorded (process ended)', row['candidate']))
+            closed += 1
+    return closed
+
+
 def tick(root, driver, *, max_attempts=3, prepare=None):
     with controller_lock(root) as acquired:
         if not acquired:
@@ -41,6 +63,7 @@ def tick(root, driver, *, max_attempts=3, prepare=None):
         if prepare is not None:
             prepare()
         store = Store(root)
+        recover_interrupted(store, 30)
         candidates = store.eligible()
         if not candidates:
             return {'status': 'idle'}
