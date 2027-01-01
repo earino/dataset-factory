@@ -238,13 +238,19 @@ class Store:
         # (next_run), then stage priority. Ordering by stage among running attempts let
         # dozens of budget-blocked builds outrank every discover candidate forever.
         with self.connect() as db:
+            # Build retries get better with each attempt (1% at the first attempt,
+            # 35% at the eighth), so finish started builds before opening new ones.
+            # Publish/evaluate still outrank build, and next_run still enforces delays.
             rows = db.execute('''SELECT c.* FROM candidates c
                 LEFT JOIN attempts a ON a.candidate=c.id AND a.status IN ('running','waiting')
+                LEFT JOIN (SELECT candidate, COUNT(*) AS n FROM attempts WHERE stage='build' GROUP BY candidate) b
+                    ON b.candidate=c.id
                 WHERE c.stage IN ('discover','build','evaluate','publish') AND c.next_run<=?
                 ORDER BY CASE WHEN a.status='running' THEN 0 WHEN a.status='waiting' THEN 1 ELSE 2 END,
-                    c.next_run,
                     CASE c.stage WHEN 'publish' THEN 0 WHEN 'evaluate' THEN 1
-                         WHEN 'build' THEN 2 ELSE 3 END, c.updated, c.id''', (now,))
+                         WHEN 'build' THEN 2 ELSE 3 END,
+                    CASE WHEN c.stage='build' THEN -COALESCE(b.n,0) ELSE 0 END,
+                    c.next_run, c.updated, c.id''', (now,))
             return [self.candidate(row) for row in rows]
 
     def begin(self, candidate_id):
