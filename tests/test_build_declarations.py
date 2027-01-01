@@ -26,8 +26,13 @@ class BuildDeclarations(unittest.TestCase):
         q = self.quality
         construction.check_build_inputs(q)
         q['carry_columns'] = []
-        with self.assertRaisesRegex(TaskFailure, 'declared_columns.*response_datetime'):
+        normalized = construction.check_build_inputs(q)
+        self.assertEqual(['response_datetime'], normalized['carry_columns'])
+        self.assertEqual([], q['carry_columns'])
+        q['post_hoc_columns'].append('response_datetime')
+        with self.assertRaisesRegex(TaskFailure, 'answer_source_absent.*response_datetime'):
             construction.check_build_inputs(q)
+        q['post_hoc_columns'].pop()
         q['carry_columns'] = ['response_datetime', 'response_time']
         with self.assertRaisesRegex(TaskFailure, 'answer_source_absent.*response_time'):
             construction.check_build_inputs(q)

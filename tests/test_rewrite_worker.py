@@ -24,6 +24,24 @@ class Response(io.BytesIO):
 
 
 class RewriteWorkerTests(unittest.TestCase):
+    def test_private_runner_copy_uses_feature_list_and_source_calendar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp)/'source.csv', Path(tmp)/'runner.csv'
+            src.write_text('id,day,zone,extra,label\n1,20190102,001,90,0\n2,2020-12-31T23:00:00-05:00,002,99,1\n')
+            q = dict(features=['zone'], time_column='day', target='label', id_columns=['id'],
+                     carry_columns=['day', 'extra'])
+            years, keys = dataset_run.runner_input(src, dst, q, ['zone'])
+            self.assertEqual('zone,label\n001,0\n002,1\n', dst.read_text())
+            self.assertEqual([2019, 2020], years)
+            self.assertEqual([('001', 1), ('002', 12)], keys)
+            with self.assertRaisesRegex(ValueError, 'declared features'):
+                dataset_run.runner_input(src, dst, q, ['extra'])
+
+    def test_calendar_skips_all_unseen_and_counts_partial_fallback(self):
+        reference = dataset_run.calendar_reference
+        self.assertEqual((None, 1), reference(['a'], ['b'], [1], .2))
+        self.assertEqual(([.5, .2], 1), reference(['a', 'a'], ['a', 'b'], [0, 1], .2))
+
     def test_persistence_missing_history_keeps_rows_and_uses_training_prior(self):
         predictions, details = dataset_run.persistence_predictions(
             [None, 2., 6., float('nan')], [None, 0., 4., 10., float('nan')], .25, -1)

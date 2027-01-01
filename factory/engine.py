@@ -8,8 +8,8 @@ from urllib.parse import urlsplit
 
 from .common import FactoryError, identifier, read_json
 from .model_tasks import ModelTasks, BudgetWait, TaskFailure
-from . import feasibility, terms_capture
-from .state import Store, STAGES, record_semantic_repair, REVIEW_CONTRACT_FAILURE
+from . import terms_capture
+from .state import Store, record_semantic_repair, REVIEW_CONTRACT_FAILURE
 from . import construction, task_prompts, worker, worker_artifacts
 from .reconciliation import advance_worker
 from .header_probe import probe_source
@@ -31,13 +31,9 @@ def validate_source(value):
         parsed = urlsplit(url)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
             raise TaskFailure('Source evidence requires public HTTPS URLs without credentials')
-    for key in ('question', 'prediction_time', 'target', 'features', 'population', 'split_policy', 'usefulness',
-                'target_column', 'event_key', 'time_column'):
+    for key in ('question', 'prediction_time', 'target', 'features', 'population', 'split_policy', 'usefulness'):
         if not value.get('task', {}).get(key):
             raise TaskFailure('Incomplete prediction task: ' + key)
-    positives = value.get('task', {}).get('positive_values')
-    if not isinstance(positives, list) or not positives:
-        raise TaskFailure('Incomplete prediction task: positive_values')
     if not value.get('evidence') or not isinstance(value.get('limitations'), list):
         raise TaskFailure('Source evidence or limitations are missing')
     return True
@@ -88,9 +84,8 @@ class Driver:
             return {'status': 'retry', 'reason': str(exc)[:1000]}
 
     def discover(self, candidate, attempt, data, save):
-        context = {'focus': data.get('focus', ''),
-                   'already_selected': [c['data'].get('source', {}).get('title') for c in Store(self.root).listing()
-                                        if c['id'] != candidate['id']]}
+        selected = Store(self.root).selected_sources(candidate['id'])
+        context = {'focus': data.get('focus', ''), 'already_selected': list(selected.values())}
         failure = data.get('failure', {})
         previous = self.root / '.factory/model-tasks' / failure.get('attempt', 'absent') / 'response.txt'
         if (failure.get('stage') == 'discover' and
@@ -107,14 +102,8 @@ class Driver:
             source = self.model.run(attempt['id'], task_prompts.discovery(context), research=True)
         if not validate_source(source):
             return {'status': 'defer', 'reason': source.get('reason', 'Insufficient source evidence')}
-        for other in Store(self.root).listing():
-            if other['id'] != candidate['id'] and other['data'].get('source', {}).get('dataset_id') == source['dataset_id']:
-                return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
-        plan = feasibility.assess(source)
-        data['feasibility'] = plan
-        if plan.get('status') == 'infeasible':
-            save(data)                                          # keep the measured evidence
-            return {'status': 'defer', 'reason': 'Source infeasible: ' + plan['reason']}
+        if source['dataset_id'] in selected:
+            return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
         evidence = terms_capture.capture(self.root, source)
         data['terms_evidence'] = evidence
         if evidence.get('ok') and not evidence.get('match'):
@@ -223,11 +212,13 @@ class Driver:
                 if access_research:
                     failure = {'latest_failure': failure, 'source_access_research': access_research}
                 observed = data.get('observed_header') or None
-                if not text_draft and not (observed or {}).get('header'):
+                if not text_draft and 'observed_header' not in data:
                     try:
                         observed = probe_source(data['source'])
                     except Exception:                                   # probe is advisory only
                         observed = None
+                    data['observed_header'] = observed
+                    save(data)
                 prompt = (task_prompts.construction_json_repair(text_draft['response'], text_draft['failure'])
                           if text_draft else task_prompts.construction(data['source'], example, failure, previous,
                                                                        observed=observed))
@@ -372,17 +363,15 @@ class Driver:
 def seed(root, policy):
     from .audit_model_session import wrapper
     store = Store(root)
-    store.reconcile_misrouted_reviews()
-    store.reconcile_feature_descriptions()
-    store.reconcile_completed_json()
     store.resume_admitted_tasks(lambda: wrapper(root).run_gate()[0])
-    rows = store.listing()
-    # Build candidates wait on the monthly worker allowance for weeks; counting them
-    # here starved discovery completely. Bound the discovery/review side instead.
-    pending = sum(c['stage'] in ('discover', 'evaluate', 'publish') for c in rows)
+    # Count pending work without loading any archived proposals or reports.
+    with store.connect() as db:
+        total, pending = db.execute(
+            "SELECT count(*), count(*) FILTER (WHERE stage IN ('discover','build','evaluate','publish')) "
+            "FROM candidates").fetchone()
     focuses = ('Public infrastructure or environmental operations, with independent observations',
                'A different domain: institutions, commerce, transportation or public services')
-    index = len(rows) + 1
+    index = total + 1
     while pending < policy['max_pending_candidates']:
         identity = f'source-{index:06d}'
         if store.get(identity) is None:
@@ -397,4 +386,5 @@ def run(root, policy):
         return {'status': 'disabled', 'reason': 'Replacement controller has not been enabled'}
     driver = Driver(root, policy)
     return tick(root, driver, max_attempts=policy['max_attempts'],
-                prepare=lambda: seed(root, policy), gate=driver.gate)
+                prepare=lambda: seed(root, policy), gate=driver.gate,
+                max_pending=policy['max_pending_candidates'])

@@ -20,10 +20,8 @@ def source():
                        'documentation_url': 'https://example.org/schema', 'terms_url': 'https://example.org/terms',
                        'license': 'CC-BY-4.0', 'terms_excerpt': 'Fixture terms', 'attribution': 'Fixture publisher',
                        'redistribution': True},
-            'task': {**{key: 'fixture' for key in ('question', 'prediction_time', 'target', 'features',
-                                                  'population', 'split_policy', 'usefulness',
-                                                  'target_column', 'event_key', 'time_column')},
-                     'positive_values': ['1']},
+            'task': {key: 'fixture' for key in ('question', 'prediction_time', 'target', 'features',
+                                                'population', 'split_policy', 'usefulness')},
             'evidence': [{'url': 'https://example.org/schema', 'claim': 'fixture'}], 'limitations': []}
 
 

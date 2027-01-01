@@ -201,16 +201,23 @@ def check_build_inputs(quality):
         gate.check_prediction_time(quality, report)
     except (TypeError, AttributeError, ValueError) as exc:
         raise TaskFailure(f'Malformed timing declarations: {exc}') from exc
-    inputs = set(quality['features'] + quality['id_columns'] + quality.get('carry_columns', []))
-    missing = {quality['time_column'], quality['event_key_column']} - inputs
+    features = set(quality['features'])
+    ids = set(quality['id_columns'])
+    dates = {quality['time_column'], quality['event_key_column']}
+    if not features or len(features) != len(quality['features']) or features & ids:
+        raise TaskFailure('Provide distinct features separate from identifiers')
+    carry = set(quality.get('carry_columns', [])) | dates
+    inputs = features | ids | carry
+    if quality['target'] in inputs:
+        raise TaskFailure('The target cannot also be an input, identifier or date')
     forbidden = set(quality.get('label_source_columns', []) + quality.get('post_hoc_columns', []))
     conflict = (inputs | {quality['target']}) & forbidden
-    if missing:
-        raise TaskFailure(f'leakage.declared_columns: add time/event fields to carry_columns: {sorted(missing)}')
     if conflict:
         raise TaskFailure(f'leakage.answer_source_absent: remove forbidden headers: {sorted(conflict)}')
     if not report.ok:
         raise TaskFailure('Construction timing: ' + json.dumps([r for r in report.results if not r['ok']]))
+    # Derive structural roles without changing the saved model proposal.
+    return {**quality, 'carry_columns': sorted(carry - features - ids)}
 
 
 def assemble(root, job_id, source, response, settings, worker_config, terms_path=None):
@@ -223,7 +230,7 @@ def assemble(root, job_id, source, response, settings, worker_config, terms_path
         from .model_tasks import TaskFailure
         raise TaskFailure('Known construction defect: ' + defect['issue'] + '; repair: ' + defect['repair'])
     if not recorded:
-        check_build_inputs(response['quality'])
+        response = {**response, 'quality': check_build_inputs(response['quality'])}
     target = root / '.factory/job-sources' / job_id
     if (target / 'job.json').exists():
         return target / 'job.json'

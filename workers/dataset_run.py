@@ -1,6 +1,7 @@
 """Canonical construct -> qualify -> accept -> existing runner -> package worker."""
 from contextlib import redirect_stdout
 import csv
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -67,7 +68,10 @@ def finalize(extract, descriptor, source):
     for split, relative in quality['splits'].items():
         with (extract / relative).open(newline='') as stream:
             reader = csv.DictReader(stream)
-            required = {quality['target'], quality['event_key_column']}
+            required = {quality['target'], quality['event_key_column'], *quality.get('features', []),
+                        *quality.get('id_columns', []), *quality.get('carry_columns', [])}
+            if len(set(reader.fieldnames or [])) != len(reader.fieldnames or []):
+                raise ValueError(f'{split}: duplicate CSV column names')
             missing = sorted(required - set(reader.fieldnames or []))
             if missing:
                 raise ValueError(f'{split}: declared columns {missing!r} absent from CSV headers '
@@ -102,6 +106,46 @@ def finalize(extract, descriptor, source):
     return quality
 
 
+def runner_input(source, destination, quality, entities=()):
+    """Project accepted bytes into the unchanged runner's private working copy."""
+    names = [*quality['features'], quality['target']]
+    if len(names) != len(set(names)) or set(names) & set(quality['id_columns']):
+        raise ValueError('Runner features, identifiers and target must be distinct')
+    if not set(entities) <= set(quality['features']):
+        raise ValueError('Calendar reference keys must be declared features')
+    years, keys = [], []
+    with source.open(newline='') as src, destination.open('w', newline='') as dst:
+        reader = csv.reader(src)
+        header = next(reader)
+        indexes = [header.index(name) for name in names]
+        groups = [header.index(name) for name in entities]
+        when = header.index(quality['time_column'])
+        writer = csv.writer(dst)
+        writer.writerow(names)
+        for row in reader:
+            # Parse the source calendar date before numeric type inference.
+            stamp = row[when]
+            if len(stamp) == 8 and stamp.isdigit():
+                stamp = f'{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}'
+            date = datetime.fromisoformat((stamp + '-01' if len(stamp) == 7 else stamp).replace('Z', '+00:00'))
+            years.append(date.year)
+            if groups:
+                keys.append(tuple(row[j] for j in groups) + (date.month,))
+            writer.writerow([row[j] for j in indexes])
+    return years, keys
+
+
+def calendar_reference(training, wanted, labels, prior):
+    """Use raw feature keys to preserve leading zeroes across splits."""
+    totals = {}
+    for key, label in zip(training, labels, strict=True):
+        total, count = totals.get(key, (0, 0))
+        totals[key] = total + int(label), count + 1
+    lookup = {k: total / count for k, (total, count) in totals.items()}
+    unseen = sum(k not in lookup for k in wanted)
+    return ([lookup.get(k, prior) for k in wanted] if unseen < len(wanted) else None), unseen
+
+
 def evaluate(extract, workspace, out, quality, references):
     # This is a trusted baseline-development run. It does not implement or claim
     # the deferred chronological agent-scoring adapter or a holdout benchmark.
@@ -112,11 +156,13 @@ def evaluate(extract, workspace, out, quality, references):
     (work / 'data').mkdir()
     for name in ('train.py', 'validate.py', 'validate.sh'):
         shutil.copyfile(workspace / name, work / name)
-    for split in ('train', 'eval'):
-        shutil.copyfile(extract / 'public' / (split + '.csv'), work / 'data' / (split + '.csv'))
+    entities = references.get('entity_columns', [])
+    calendar = {split: runner_input(extract / 'public' / (split + '.csv'),
+                                    work / 'data' / (split + '.csv'), quality, entities)
+                for split in ('train', 'eval')}
     meta = json.loads((extract / 'meta.json').read_text())
-    write(work / 'task.json', {k: meta[k] for k in ('name', 'description', 'target', 'positive_label',
-                                                  'id_columns', 'split', 'columns', 'rows')})
+    task = {k: meta[k] for k in ('name', 'description', 'target', 'positive_label', 'split', 'rows')}
+    write(work / 'task.json', dict(task, columns=[*quality['features'], quality['target']], id_columns=[]))
     previous = Path.cwd()
     try:
         os.chdir(work)
@@ -128,21 +174,13 @@ def evaluate(extract, workspace, out, quality, references):
         predictions = np.asarray(ns['predict_proba'](validation.drop(columns=[target])), dtype=float).ravel()
         if len(predictions) != len(y) or not np.isfinite(predictions).all() or (predictions < 0).any() or (predictions > 1).any():
             raise ValueError('Existing runner prediction contract failed')
-        scores = {'full_model': predictions, 'majority_prior': np.full(len(y), float(train[target].mean()))}
-        entities = references.get('entity_columns', [])
-        if any(c not in train or c == target for c in entities):
-            raise ValueError('Invalid calendar/identity reference columns')
-        months_train = pd.to_datetime(train[quality['time_column']], utc=True).dt.month
-        months_eval = pd.to_datetime(validation[quality['time_column']], utc=True).dt.month
-        keys_train = [tuple(str(row[c]) for c in entities) + (int(month),)
-                      for (_, row), month in zip(train.iterrows(), months_train)]
-        keys_eval = [tuple(str(row[c]) for c in entities) + (int(month),)
-                     for (_, row), month in zip(validation.iterrows(), months_eval)]
-        totals = {}
-        for key, label in zip(keys_train, train[target]):
-            total, count = totals.get(key, (0, 0)); totals[key] = (total + int(label), count + 1)
         prior = float(train[target].mean())
-        scores['calendar_identity'] = np.array([totals[k][0] / totals[k][1] if k in totals else prior for k in keys_eval])
+        scores = {'full_model': predictions, 'majority_prior': np.full(len(y), prior)}
+        unseen = None
+        if entities:
+            reference, unseen = calendar_reference(calendar['train'][1], calendar['eval'][1], train[target], prior)
+            if reference is not None:
+                scores['calendar_identity'] = np.asarray(reference)
         persistence = references.get('persistence_column')
         persistence_details = None
         if persistence is not None:
@@ -155,14 +193,15 @@ def evaluate(extract, workspace, out, quality, references):
             labels = y[mask]
             return {name: {'auc': float(roc_auc_score(labels, p[mask])) if len(set(labels)) == 2 else None,
                            'brier': float(brier_score_loss(labels, p[mask]))} for name, p in scores.items()}
-        years = pd.to_datetime(validation[quality['time_column']], utc=True).dt.year.to_numpy()
+        years = np.asarray(calendar['eval'][0])
         result = {'protocol': 'Existing unmodified runner baseline on public validation only; no holdout scoring',
                   'rows': len(y), 'metrics': metrics(np.ones(len(y), dtype=bool)),
                   'by_year': {str(year): {'rows': int((years == year).sum()),
                                         'positive_rate': float(y[years == year].mean()),
                                         'metrics': metrics(years == year)} for year in sorted(set(years))},
                   'majority_accuracy': float(np.mean(y == int(prior >= .5))),
-                  'calendar_identity_unseen_rows': sum(k not in totals for k in keys_eval),
+                  'runner_input_columns': quality['features'],
+                  'calendar_identity_unseen_rows': unseen,
                   'persistence': 'Not applicable; see construction notes' if persistence is None else
                       persistence_details,
                   'limitations': ['No uncertainty interval; observed differences do not establish universal headroom'],

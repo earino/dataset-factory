@@ -6,6 +6,34 @@ purpose.** A plain data export is not a substitute. This specification supersede
 conflicting legacy workflow requirements for the replacement. Historical releases,
 checksums, evidence and tags remain intact.
 
+## January 2027 simplification
+
+Production is paused. Keep the existing SQLite ledger and one worker. Discovery
+waits when builds, reviews and releases fill the configured queue. Resume active
+and budget-held attempts under their existing IDs. Historical repair routines
+no longer run every minute.
+
+Use one advisory header probe. A prefix of a download cannot establish support
+in two later time windows. Repeated positives per entity are unnecessary for
+independent events. Removing that screen can spend worker time on sparse tasks.
+Keep source evidence at discovery and enforce actual day counts and class
+support on the full artifact. Never relax the frozen windows to pass.
+
+The builder declares features once. Derive time and event carry fields. After
+qualification and acceptance, give the existing runner private train and validation
+copies with only those features and the target. Preserve source calendar dates.
+Skip the optional monthly comparison when no group recurs. Keep the unseen count.
+
+[Release review](../audits/operations/2027-01-01-release-review/README.md).
+Offline replay of 12 descriptors filled five missing date roles. For the tank
+release, 76 complete training records projected from 13 fields to three features
+and the target. This checks inputs only. Historical scores remain uncorrected.
+
+Before restart, verify exact-commit CI, fast-forward the idle host, verify runtime
+copies and local settings, and test a private real build without publication.
+Require operator approval to resume scheduling. Measure first-attempt success
+and worker cost per usable dataset over the first 50 new builds.
+
 **Status (2026-11-09):** implemented and deployed. Two materially different real
 prediction benchmarks completed automatic publication on GitHub and Hugging Face,
 with anonymous full-file consumer verification. Scout is the sole coordinator;

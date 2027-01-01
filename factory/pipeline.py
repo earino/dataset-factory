@@ -56,7 +56,7 @@ def recover_interrupted(store, minutes=30, now=None):
     return closed
 
 
-def tick(root, driver, *, max_attempts=3, prepare=None, gate=None):
+def tick(root, driver, *, max_attempts=3, prepare=None, gate=None, max_pending=None):
     with controller_lock(root) as acquired:
         if not acquired:
             return {'status': 'busy'}
@@ -69,7 +69,7 @@ def tick(root, driver, *, max_attempts=3, prepare=None, gate=None):
                 return {'status': 'waiting', 'reason': reason}
         store = Store(root)
         recover_interrupted(store, 30)
-        candidates = store.eligible()
+        candidates = store.eligible(limit=1, max_pending=max_pending)
         if not candidates:
             return {'status': 'idle'}
         candidate = candidates[0]

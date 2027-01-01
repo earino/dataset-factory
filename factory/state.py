@@ -87,6 +87,13 @@ class Store:
         with self.connect() as db:
             return [self.candidate(row) for row in db.execute('SELECT * FROM candidates ORDER BY created,id')]
 
+    def selected_sources(self, exclude):
+        """Read discovery context without decoding every historical build."""
+        with self.connect() as db:
+            return dict(db.execute("""SELECT json_extract(data,'$.source.dataset_id') AS dataset,
+                                      json_extract(data,'$.source.title') FROM candidates
+                                      WHERE id != ? AND dataset IS NOT NULL ORDER BY created,id""", (exclude,)))
+
     def reconcile_misrouted_reviews(self):
         """Correct demonstrated review-routing bugs; preserve verdicts and attempt history."""
         with self.connect() as db:
@@ -232,25 +239,23 @@ class Store:
                 return waiting
         return []
 
-    def eligible(self, now=None):
+    def eligible(self, now=None, *, limit=-1, max_pending=None):
         now = time.time() if now is None else now
-        # Resume existing attempts first, then serve the work that has waited longest
-        # (next_run), then stage priority. Ordering by stage among running attempts let
-        # dozens of budget-blocked builds outrank every discover candidate forever.
+        # Always resume existing attempts. Admit new discovery only when there
+        # is room downstream, even if a large queue predates this policy.
         with self.connect() as db:
-            # Build retries get better with each attempt (1% at the first attempt,
-            # 35% at the eighth), so finish started builds before opening new ones.
-            # Publish/evaluate still outrank build, and next_run still enforces delays.
             rows = db.execute('''SELECT c.* FROM candidates c
                 LEFT JOIN attempts a ON a.candidate=c.id AND a.status IN ('running','waiting')
                 LEFT JOIN (SELECT candidate, COUNT(*) AS n FROM attempts WHERE stage='build' GROUP BY candidate) b
                     ON b.candidate=c.id
                 WHERE c.stage IN ('discover','build','evaluate','publish') AND c.next_run<=?
+                  AND (c.stage!='discover' OR a.id IS NOT NULL OR ? IS NULL OR
+                       (SELECT count(*) FROM candidates WHERE stage IN ('build','evaluate','publish')) < ?)
                 ORDER BY CASE WHEN a.status='running' THEN 0 WHEN a.status='waiting' THEN 1 ELSE 2 END,
                     CASE c.stage WHEN 'publish' THEN 0 WHEN 'evaluate' THEN 1
                          WHEN 'build' THEN 2 ELSE 3 END,
                     CASE WHEN c.stage='build' THEN -COALESCE(b.n,0) ELSE 0 END,
-                    c.next_run, c.updated, c.id''', (now,))
+                    c.next_run, c.updated, c.id LIMIT ?''', (now, max_pending, max_pending, limit))
             return [self.candidate(row) for row in rows]
 
     def begin(self, candidate_id):
