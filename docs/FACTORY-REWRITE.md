@@ -46,10 +46,10 @@ Offline replay of 12 descriptors filled five missing date roles. For the tank
 release, 76 complete training records projected from 13 fields to three features
 and the target. This checks inputs only. Historical scores remain uncorrected.
 
-Before restart, verify exact-commit CI, fast-forward the idle host, verify runtime
-copies and local settings, and test a private real build without publication.
-Require operator approval to resume scheduling. Measure first-attempt success
-and worker cost per usable dataset over the first 50 new builds.
+[Private tank rebuild](../audits/operations/2027-01-01-private-tank.md)
+completed on the idle host. Keep scheduling paused until operator approval.
+Correct the selection declaration before a new public version. Measure
+first-attempt success and cost per usable dataset over the first 50 new builds.
 
 **Status (2026-11-09):** implemented and deployed. Two materially different real
 prediction benchmarks completed automatic publication on GitHub and Hugging Face,
