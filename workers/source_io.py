@@ -68,8 +68,9 @@ def capture_terms(source, cache):
     applicability/compatibility remains semantic review.
     """
     try:
-        local = Path('publisher-terms.snapshot')
-        if local.is_file():
+        local = next((path for path in (Path('publisher-terms.snapshot'),
+                                        Path('source/publisher-terms.snapshot')) if path.is_file()), None)
+        if local is not None:
             terms, origin = local, 'discovery snapshot'
         else:
             terms, origin = fetch(source['terms_url'], cache, 'publisher-terms.snapshot'), 'live fetch'

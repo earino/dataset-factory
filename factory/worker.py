@@ -24,7 +24,7 @@ REPORT_LIMIT = 262144
 BUNDLE_LIMIT = 2 * 1024 * 1024
 # Standard checksum-file names carry no suffix. Kept to an explicit list rather than allowing
 # arbitrary extension-less files, so the bundle rule stays meaningful.
-BARE_ALLOWED_NAMES = {"SHA256SUMS", "SHA256SUMS.txt"}
+BARE_ALLOWED_NAMES = {"SHA256SUMS", "SHA256SUMS.txt", "publisher-terms.snapshot"}
 
 
 def number(value, name, positive=True):
