@@ -46,6 +46,8 @@ def main(argv=None):
     run = commands.add_parser('run', help='One deterministic autonomous factory tick')
     run.add_argument('--once', action='store_true', required=True)
     run.add_argument('--config', type=Path)
+    paired = commands.add_parser('paired', help='Fixed private five-source trial')
+    paired.add_argument('mode', choices=['run', 'blind', 'reveal'])
     private = commands.add_parser('private', help='Rebuild a published candidate into private staging only')
     private.add_argument('source_id')
     private.add_argument('trial', help='Reuse this ID to resume the same private build')
@@ -78,6 +80,10 @@ def main(argv=None):
             if args.require_worker_credentials:
                 result["errors"] = [f"{name}: missing or unusable" for name, state in result["worker_credentials"].items()
                                     if not state["ready"]]
+        elif args.command == 'paired':
+            from . import paired_trial
+            result = (paired_trial.run(root) if args.mode == 'run'
+                      else paired_trial.report(root, reveal=args.mode == 'reveal'))
         elif args.command == 'private':
             from .engine import private_replay
             result = private_replay(root, args.source_id, args.trial)
