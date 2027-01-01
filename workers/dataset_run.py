@@ -15,9 +15,9 @@ import sys
 import tempfile
 
 try:
-    from .source_io import sha, capture_terms
+    from .source_io import sha
 except ImportError:
-    from source_io import sha, capture_terms
+    from source_io import sha
 
 
 def write(path, value):
@@ -228,7 +228,6 @@ def main():
     extract = out / 'extract'
     cache = args.source_cache or Path(tempfile.mkdtemp(prefix='factory-source-'))
     extract.mkdir()
-    write(out / 'LICENSE-EVIDENCE.json', capture_terms(source['source'], cache))
     spec = importlib.util.spec_from_file_location('generated_builder', workspace / 'build.py')
     builder = importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
     checks = builder.build(extract, cache)

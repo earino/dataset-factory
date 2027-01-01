@@ -305,3 +305,26 @@ hold is not a prerequisite. Preserve cleanup, stable attempts and historical
 artifacts. Defer unrelated improvements. Completion means all A1–A8 have observed
 evidence, including two real public prediction benchmarks, not code completion or
 a simpler data-export substitute.
+
+## Licensing for automatic construction
+
+Discovery accepts dataset records from Socrata views and CKAN packages with
+a recognized identifier, a matching license link and matching download URLs.
+The initial registry in factory/terms_capture.py covers [PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/),
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) and
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Use the canonical
+publisher host. A domain, a generic legal page or a model claim is insufficient.
+Skip missing or prohibited rights. Defer custom, conflicting, inaccessible or
+unsupported records for review without an automatic retry. Both outcomes
+use the existing deferred state. The policy covers redistribution of the raw
+files and derivatives. Check third-party exceptions and attribution in review.
+
+Keep the catalog response under .factory/terms indexed by the hash of the
+approved source record. Preserve this directory alongside the ledger.
+Build and release verify that identity offline. Older proposals without a
+matching approval defer before a new build, including private replays.
+Existing jobs still go to collection. Published versions remain unchanged.
+The worker packages only recorded files from approved URLs, preserves credit
+and citation, and identifies the changes. No model-supplied legal quote or
+separate terms download is needed. The legacy package tools retain their own
+historical evidence format. The existing public release boundary still applies.

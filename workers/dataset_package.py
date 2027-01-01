@@ -26,22 +26,32 @@ def package(workspace, out, cache, source, descriptor):
     reproduction.mkdir()
     for name in REPRODUCTION:
         shutil.copyfile(workspace / name, reproduction / name)
+    licence = source['source']
+    downloads = json.loads((cache / 'sources.json').read_text())
+    if not downloads or any(row['url'] not in licence['urls'] for row in downloads.values()):
+        raise ValueError('Download outside the licensed dataset')
+    if {p.name for p in cache.iterdir()} != set(downloads) | {'sources.json'}:
+        raise ValueError('Unrecorded source file in release')
+    (out / 'LICENSE-EVIDENCE.json').write_text(json.dumps({'ok': True, 'approval': licence['approval']}, sort_keys=True))
     # Preserve the exact upstream bytes for replay without relying on mutable URLs.
     with (out / 'source-snapshot.tar.gz').open('wb') as stream, gzip.GzipFile(fileobj=stream, mode='wb', mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode='w') as archive:
             for path in sorted(cache.iterdir()):
                 if path.is_symlink() or not path.is_file() or path.suffix == '.part':
                     raise ValueError('Source cache contains an unexpected entry')
+                if path.name != 'sources.json' and sha(path) != downloads[path.name]['sha256']:
+                    raise ValueError('Source file differs from download')
                 info = archive.gettarinfo(str(path), arcname=path.name)
                 info.uid = info.gid = info.mtime = 0; info.uname = info.gname = ''
                 with path.open('rb') as raw:
                     archive.addfile(info, raw)
     shutil.copyfile(cache / 'sources.json', out / 'SOURCES.json')
-    licence = source['source']
     (out / 'LICENSE.md').write_text(
         '# Rights and attribution\n\nDerived dataset; not an official product of ' + licence['publisher'] + '.\n\n'
         'Upstream designation: ' + licence['license'] + '\n\n' + licence['terms_url'] + '\n\n'
-        + licence['terms_excerpt'] + '\n\nRequired credit: ' + licence['attribution'] + '\n\n'
+        + 'Dataset record: ' + licence['metadata_url'] + '\n\n'
+        + 'Changes: selected records, derived prediction labels and features, chronological splits.'
+        + '\n\nRequired credit: ' + licence['attribution'] + '\n\n'
         + licence.get('citation', '') + '\n\n'
         'Upstream terms remain in force for the source snapshot and its derived data. '
         'CC0-1.0 dedicates only our additional compilation rights, subject to those terms. '

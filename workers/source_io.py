@@ -1,97 +1,13 @@
 """Reproducible public source downloads, with bounded transport retries."""
 import hashlib
-import html
-import io
-from html.parser import HTMLParser
 import json
 from pathlib import Path
-import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 MAX_BYTES = 1024 * 1024 * 1024
-
-
-class TermsEvidenceError(ValueError):
-    pass
-
-
-def excerpt_match(text, excerpt):
-    # Inline HTML nodes can put whitespace before punctuation during extraction.
-    # Explicit ellipses denote omissions, not invented words: every remaining
-    # verbatim span must occur in order in the preserved publisher document.
-    def normalize(value):
-        value = ' '.join(html.unescape(value).split())
-        return re.sub(r'\s+([,;:.!?])', r'\1', value)
-
-    def clean(value):
-        # Protect ellipses before tightening punctuation, or '...' becomes '....'.
-        return normalize((value or '').replace('...', ' … '))
-    text, excerpt = clean(text), clean(excerpt)
-    if excerpt and excerpt in text:
-        return 'contiguous'
-    spans = [span.strip() for span in excerpt.split('…') if span.strip()]
-    if len(spans) < 2:
-        return None
-    offset = 0
-    for span in spans:
-        found = text.find(span, offset)
-        if found < 0:
-            return None
-        offset = found + len(span)
-    return 'ordered-verbatim-spans-with-explicit-omissions'
-
-
-def extract_text(raw):
-    if raw.startswith(b'%PDF-'):
-        from pypdf import PdfReader
-        return '\n'.join(page.extract_text() or '' for page in PdfReader(io.BytesIO(raw)).pages)
-
-    class Text(HTMLParser):
-        def __init__(self): super().__init__(); self.parts = []
-
-        def handle_data(self, data): self.parts.append(data)
-
-    parser = Text(); parser.feed(raw.decode('utf-8', errors='replace'))
-    return ' '.join(parser.parts)
-
-
-def capture_terms(source, cache):
-    """Capture publisher evidence and establish that the quoted grant is present.
-
-    The coordinator captures the terms document at discovery and ships those
-    bytes in the bundle. Verify against that snapshot, so a reformatted or
-    script-rendered live page cannot invalidate a quote that was already
-    verified. Documentation is best-effort. Presence is mechanical;
-    applicability/compatibility remains semantic review.
-    """
-    try:
-        local = next((path for path in (Path('publisher-terms.snapshot'),
-                                        Path('source/publisher-terms.snapshot')) if path.is_file()), None)
-        if local is not None:
-            terms, origin = local, 'discovery snapshot'
-        else:
-            terms, origin = fetch(source['terms_url'], cache, 'publisher-terms.snapshot'), 'live fetch'
-        match = excerpt_match(extract_text(terms.read_bytes()), source['terms_excerpt'])
-        if not match:
-            raise TermsEvidenceError('The claimed terms excerpt is absent from the captured publisher document')
-        try:
-            documentation = fetch(source['documentation_url'], cache, 'publisher-documentation.snapshot')
-        except Exception:
-            documentation = None
-        return {'ok': True, 'terms_url': source['terms_url'], 'terms_sha256': sha(terms),
-                'terms_origin': origin,
-                'documentation_url': source['documentation_url'],
-                'documentation_sha256': sha(documentation) if documentation else None,
-                'documentation_captured': documentation is not None,
-                'quoted_excerpt': source['terms_excerpt'], 'excerpt_found': True, 'excerpt_match': match,
-                'scope': 'Captured publisher bytes and quote presence; semantic applicability reviewed separately'}
-    except TermsEvidenceError:
-        raise
-    except Exception as exc:
-        raise TermsEvidenceError('Publisher terms/documentation could not be captured: ' + type(exc).__name__) from exc
 
 
 def sha(path):

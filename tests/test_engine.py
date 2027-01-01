@@ -182,6 +182,7 @@ class EngineTests(unittest.TestCase):
                 publish.assert_not_called()
             model.run.assert_not_called()
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_access_research_survives_restart_and_updates_recipe_without_researching_503(self):
         evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite'
         original = json.loads((evidence / 'bridge-source15-build1/discovery-response.json').read_text())
@@ -250,6 +251,7 @@ class EngineTests(unittest.TestCase):
             self.assertNotIn(key, recovered['quality'])
         with self.assertRaises(FactoryError):
             merge_repair(prior, {**decoded, 'construction_notes':'Conflicting top-level note'})
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_saved_bridge_columns_refine_groups_without_another_model_call(self):
         from factory.construction import describe_task
         evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite'
@@ -291,6 +293,7 @@ class EngineTests(unittest.TestCase):
         bad = copy.deepcopy(prior); bad['quality']['task']['features'][0]['meaning'] = ''
         with self.assertRaises(FactoryError): describe_task(original,bad)
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_still_invalid_saved_names_use_ordinary_repair_instead_of_retry_loop(self):
         evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite/bridge-source15-build1'
         prior = json.loads((evidence/'construction-response.json').read_text())
@@ -311,6 +314,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual('retry',outcome['status']); model.run.assert_called_once()
             self.assertNotIn('construction_reuse',data)
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_metadata_only_repair_reuses_real_builder_and_reaches_bundle(self):
         evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite'
         prior = json.loads((evidence / 'ucmr-build8-resumed-run/construction-response.json').read_text())
@@ -434,64 +438,22 @@ class EngineTests(unittest.TestCase):
             self.assertIn('previous_semantic_review', model.run.call_args.args[1])
             self.assertNotIn('pending_semantic_review', data)
 
-    def test_terms_repair_reuses_builder_and_keeps_frozen_task_and_prior_evidence(self):
+    def test_old_build_without_catalog_evidence_stops_before_model_or_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_json(root / 'config/local.json', {'enabled': True, 'cleanup_configured': True})
-            harness = root / 'harness/task_template'; harness.mkdir(parents=True)
+            harness = root / 'harness/task_template'
+            harness.mkdir(parents=True)
             for name in ('train.py', 'validate.py', 'validate.sh'):
                 (harness / name).write_text('# fixture')
-            original = source()
-            code = {'build_py': 'def build(output, cache): return []', 'quality': {}, 'references': {}}
-            data = {'source': copy.deepcopy(original), 'construction': code, 'construction_attempt': 'old',
-                    'failure': {'diagnostics': {'failure.json': {'error': 'TermsEvidenceError',
-                                                              'diagnostic': 'quote absent'}}}}
-            fields = {k: original['source'].get(k, '') for k in ('documentation_url', 'terms_url',
-                'terms_excerpt', 'license', 'attribution', 'citation', 'redistribution')}
-            fields['terms_url'] = 'https://example.org/data-specific-terms'
             model = Mock()
-            model.run.return_value = {'verdict': 'ready', 'reason': 'corrected citation',
-                                      'source': fields, 'evidence': original['evidence']}
-            driver = Driver(root, {'worker': {}}, model=model)
+            data = {'source': source(), 'construction': {'build_py': 'saved'}}
             with patch.dict(os.environ, {'FACTORY_BENCHMARK_ROOT': str(harness.parent)}), \
-                    patch('factory.engine.construction.assemble', return_value=root / 'new.json') as assemble, \
-                    patch('factory.engine.worker.launch') as launch, \
-                    patch('factory.engine.advance_worker', return_value={'status': 'waiting'}):
-                result = driver.execute({'stage': 'build', 'data': data}, {'id': 'new'}, lambda value: None)
-            self.assertEqual('waiting', result['status'])
-            self.assertEqual(original['task'], data['source']['task'])
-            self.assertEqual(original['source']['urls'], data['source']['source']['urls'])
-            self.assertEqual(original, data['source_terms_repairs'][0]['previous_source'])
-            self.assertIs(code, data['construction'])
-            self.assertEqual(fields['terms_url'], assemble.call_args.args[2]['source']['terms_url'])
-            self.assertIs(code, assemble.call_args.args[3])
-            self.assertTrue(model.run.call_args.kwargs['research'])
-            launch.assert_called_once()
-            self.assertNotIn('source_terms_failure', data)
-
-    def test_terms_repair_cannot_change_task_and_survives_bad_model_response(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write_json(root / 'config/local.json', {'enabled': True, 'cleanup_configured': True})
-            harness = root / 'harness/task_template'; harness.mkdir(parents=True)
-            for name in ('train.py', 'validate.py', 'validate.sh'):
-                (harness / name).write_text('# fixture')
-            original = source()
-            data = {'source': original, 'construction': {'build_py': 'unchanged'},
-                    'failure': {'diagnostics': {'failure.json': {'error': 'TermsEvidenceError'}}}}
-            model = Mock(); model.run.return_value = {'verdict': 'ready', 'source': {'urls': ['https://other.test']}}
-            driver = Driver(root, {}, model=model)
-            with patch.dict(os.environ, {'FACTORY_BENCHMARK_ROOT': str(harness.parent)}), \
-                    patch('factory.engine.construction.assemble') as assemble:
-                self.assertEqual('retry', driver.execute({'stage': 'build', 'data': data},
-                    {'id': 'bad'}, lambda value: None)['status'])
-                self.assertEqual(original, data['source'])
-                self.assertEqual('TermsEvidenceError', data['source_terms_failure']['error'])
-                model.run.return_value = {'verdict': 'defer', 'reason': 'No readable grant'}
-                self.assertEqual('reject', driver.execute({'stage': 'build', 'data': data},
-                    {'id': 'next'}, lambda value: None)['status'])
-                assemble.assert_not_called()
-                self.assertTrue(model.run.call_args.kwargs['research'])
+                    patch('factory.worker.launch') as launch:
+                result = Driver(root, {}, model=model).build({}, {'id': 'trial'}, data, Mock())
+            self.assertEqual('defer', result['status'])
+            model.run.assert_not_called()
+            launch.assert_not_called()
 
     def test_repair_context_keeps_failed_checks_instead_of_large_passing_evidence(self):
         from factory.task_prompts import construction
@@ -503,6 +465,7 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn('x' * 100, prompt)
         self.assertEqual(2, len(report['results']))
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_build_repair_receives_exact_previous_proposal_and_failure(self):
         calls = []
         class Model:
@@ -533,6 +496,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual('retry', result['status'])
             self.assertFalse((root / 'jobs').exists())
 
+    @patch('factory.terms_capture.decide', new=lambda *_: ('ready', 'fixture'))
     def test_malformed_discovery_repairs_retained_response_without_repeating_search(self):
         calls = []
         class Model:
@@ -550,6 +514,7 @@ class EngineTests(unittest.TestCase):
             self.assertIn('quoted evidence', calls[0][0])
             self.assertEqual('build', store.get('candidate')['stage'])
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_invalid_python_is_repaired_from_cached_proposal_before_worker_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -584,6 +549,7 @@ class EngineTests(unittest.TestCase):
             self.assertIn(bad['build_py'].replace('\n', '\\n'), model.run.call_args.args[1])
             launch.assert_not_called()
 
+    @patch('factory.terms_capture.verified', new=lambda *_: True)
     def test_malformed_construction_reuses_paid_text_and_survives_a_failed_format_attempt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -630,6 +596,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(fixed, assemble.call_args.args[3])
             launch.assert_called_once()
 
+    @patch('factory.terms_capture.decide', new=lambda *_: ('ready', 'fixture'))
     def test_discovery_advances_once_and_rejects_duplicate_task(self):
         class Model:
             def run(self, *args, **kwargs): return source()

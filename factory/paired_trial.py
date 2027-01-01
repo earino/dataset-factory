@@ -9,7 +9,7 @@ import sys
 import time
 from types import ModuleType, SimpleNamespace
 
-from . import engine, terms_capture
+from . import engine
 from .common import FactoryError, read_json, write_json
 from .pipeline import advance, controller_lock, enabled
 from .state import Store, STAGES
@@ -58,7 +58,9 @@ def driver(root, policy, trial):
         return shutil.copyfile(src, dst)
 
     arm.construction.shutil = SimpleNamespace(copyfile=copyfile)
-    arm.terms_capture = SimpleNamespace(capture=lambda base, source: terms_capture.capture(
+    # Both original arms used the discovery snapshot added before simplification.
+    capture = module(NEW, 'terms_capture')
+    arm.terms_capture = SimpleNamespace(capture=lambda base, source: capture.capture(
         base, dict(source, dataset_id=trial['id'])))
     discovery = arm.task_prompts.discovery
     arm.task_prompts.discovery = lambda context: (

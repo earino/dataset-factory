@@ -94,32 +94,10 @@ class RewriteWorkerTests(unittest.TestCase):
             self.assertFalse((extract / 'quality.json').exists())
             self.assertFalse((extract / 'meta.json').exists())
 
-    def test_terms_quote_is_checked_against_preserved_publisher_bytes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = {'terms_url': 'https://publisher.example/terms',
-                      'documentation_url': 'https://publisher.example/docs',
-                      'terms_excerpt': 'You may redistribute & adapt.'}
-            with patch.object(source_io.urllib.request, 'urlopen', side_effect=[
-                    Response(b'<p>You may <b>redistribute</b> &amp; adapt.</p>'), Response(b'Field documentation')]):
-                receipt = source_io.capture_terms(source, tmp)
-            self.assertTrue(receipt['ok'])
-            self.assertEqual(source_io.sha(Path(tmp) / 'publisher-terms.snapshot'), receipt['terms_sha256'])
-            source['terms_excerpt'] = 'Invented permission'
-            with self.assertRaises(source_io.TermsEvidenceError):
-                source_io.capture_terms(source, tmp)
-
     def test_host_outcome_has_explicit_exit_status_without_changing_os_status(self):
         self.assertEqual(0, executor.operation_status({'status': 'succeeded'})['exit_code'])
         self.assertEqual(1, executor.operation_status({'status': 'failed'})['exit_code'])
         self.assertEqual(137, executor.operation_status({'status': 'failed', 'exit_code': 137})['exit_code'])
-
-    def test_terms_excerpts_allow_html_spacing_and_explicit_omissions_only(self):
-        text = 'You may copy , publish and adapt the Information ; You must acknowledge the source.'
-        quote = 'You may copy, publish ... You must acknowledge the source.'
-        self.assertEqual('ordered-verbatim-spans-with-explicit-omissions', source_io.excerpt_match(text, quote))
-        self.assertIsNone(source_io.excerpt_match(text, quote.replace('may', 'own')))
-        self.assertIsNone(source_io.excerpt_match(text, 'You must acknowledge the source. ... You may copy'))
-        self.assertIsNone(source_io.excerpt_match(text, '...'))
 
     def test_source_transport_retry_preserves_exact_bytes_and_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,10 +124,17 @@ class RewriteWorkerTests(unittest.TestCase):
             quality = read_json(extract / 'quality.json')
             source = {'dataset_id': 'unit-fixture', 'title': 'Software fixture, not a real dataset',
                       'source': {'publisher': 'Software fixture', 'license': 'CC0-1.0',
-                        'terms_url': 'https://example.invalid/terms', 'terms_excerpt': 'Unit fixture',
+                        'metadata_url': 'https://example.invalid/api/views/abcd-1234.json',
+                        'documentation_url': 'https://example.invalid/doc',
+                        'urls': ['https://example.invalid/api/views/abcd-1234/rows.csv'],
                         'attribution': 'Unit fixture', 'redistribution': True},
                       'task': {'question': 'Software fixture', 'prediction_time': 'Synthetic',
                                'split_policy': 'Synthetic fixed windows'}, 'limitations': ['Synthetic test only']}
+            from factory import terms_capture
+            raw = json.dumps({'id':'abcd-1234', 'licenseId':'CC0-1.0', 'license':{
+                'name':'CC0', 'termsLink':'https://creativecommons.org/publicdomain/zero/1.0/'}}).encode()
+            with patch.object(terms_capture, 'fetch', return_value=raw):
+                self.assertEqual('ready', terms_capture.decide(root, source['source'])[0])
             descriptor = {'quality': quality, 'references': {}}
             dataset_run.finalize(extract, descriptor, source)
             gate = ROOT / 'skills/dataset-qualification/scripts/qualify_dataset.py'
@@ -162,7 +147,7 @@ class RewriteWorkerTests(unittest.TestCase):
                 (workspace / name).write_text('# Unit fixture content\n')
             shutil.copyfile(ROOT / 'workers/get_dataset.py', workspace / 'get_dataset.py')
             (cache / 'raw.csv').write_text('raw,fixture\n1,2\n')
-            write_json(cache / 'sources.json', {'raw.csv': {'sha256': source_io.sha(cache / 'raw.csv')}})
+            write_json(cache / 'sources.json', {'raw.csv': {'url':source['source']['urls'][0], 'sha256': source_io.sha(cache / 'raw.csv')}})
             dataset_package.package(workspace, out, cache, source, descriptor)
             manifest = read_json(out / 'MANIFEST.json')
             # Exercise the real qualification receipt boundary used by automatic
@@ -171,7 +156,7 @@ class RewriteWorkerTests(unittest.TestCase):
             data = {'source': source, 'job': {'id': 'fixture-build'},
                     'review': {'verdict': 'accept', 'findings': []},
                     'evidence': {'MANIFEST.json': manifest, 'qualification.json': report,
-                                 'LICENSE-EVIDENCE.json': {'ok': True}}}
+                                 'LICENSE-EVIDENCE.json': read_json(out / 'LICENSE-EVIDENCE.json')}}
             record = {'status': 'deleted', 'job': {'id': 'fixture-build'},
                       'result': {'exit_code': 0, 'release_id': 1}, 'staging_repo': 'owner/staging'}
             raw = {'assets': [{'file': 'output/' + str(p.relative_to(out)), 'offset': 0,
@@ -188,6 +173,21 @@ class RewriteWorkerTests(unittest.TestCase):
                 spec = automatic_publication.publication_spec(root, {'publication': {
                     'github_owner': 'owner', 'hf_owner': 'owner', 'repo_prefix': 'factory-'}}, data, None)
             self.assertEqual('owner/factory-unit-fixture', spec['github_repo'])
+            changed = copy.deepcopy(data)
+            changed['evidence']['MANIFEST.json']['source']['attribution'] = 'Changed'
+            with self.assertRaisesRegex(FactoryError, 'Release rights'):
+                automatic_publication.publication_spec(root, {}, changed, None)
+            changed = copy.deepcopy(data)
+            changed['evidence']['LICENSE-EVIDENCE.json']['approval'] = 'wrong'
+            with self.assertRaisesRegex(FactoryError, 'Release rights'):
+                automatic_publication.publication_spec(root, {}, changed, None)
+            with tempfile.TemporaryDirectory() as altered:
+                rejected = Path(altered)
+                shutil.copyfile(out / 'qualification.json', rejected / 'qualification.json')
+                changed = copy.deepcopy(source)
+                changed['source']['urls'] = ['https://other.invalid/example']
+                with self.assertRaisesRegex(ValueError, 'outside the licensed dataset'):
+                    dataset_package.package(workspace, rejected, cache, changed, descriptor)
             verification = subprocess.run([sys.executable, str(out / 'verify_dataset.py')], capture_output=True, text=True)
             self.assertEqual(0, verification.returncode, verification.stderr)
             by_asset = {entry['asset_name']: (out / name).read_bytes() for name, entry in manifest['assets'].items()}

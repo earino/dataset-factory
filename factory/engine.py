@@ -20,14 +20,14 @@ def validate_source(value):
         return False
     identifier(value['dataset_id'])
     source = value['source']
-    if source.get('redistribution') is not True:
+    if source.get('redistribution') is False:
         raise TaskFailure('Source redistribution is not supported')
-    for key in ('publisher', 'documentation_url', 'terms_url', 'license', 'terms_excerpt', 'attribution'):
+    for key in ('publisher', 'documentation_url', 'attribution'):
         if not isinstance(source.get(key), str) or not source[key].strip():
             raise TaskFailure('Missing source evidence: ' + key)
     if not isinstance(source.get('urls'), list) or not source['urls']:
         raise TaskFailure('No concrete source downloads')
-    for url in source['urls'] + [source['documentation_url'], source['terms_url']]:
+    for url in source['urls'] + [source['documentation_url']]:
         parsed = urlsplit(url)
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
             raise TaskFailure('Source evidence requires public HTTPS URLs without credentials')
@@ -93,7 +93,6 @@ class Driver:
                 raise TaskFailure('Replay requires a published source')
             original = prior['data']
             data.update(source=original['source'], construction=original['construction'],
-                        terms_evidence=original.get('terms_evidence'),
                         original_version=original['evidence']['MANIFEST.json']['version'])
             save(data)
             return {'status': 'done', 'reason': 'Revalidated published source and reused frozen proposal'}
@@ -117,13 +116,12 @@ class Driver:
             return {'status': 'defer', 'reason': source.get('reason', 'Insufficient source evidence')}
         if source['dataset_id'] in selected:
             return {'status': 'reject', 'reason': 'Source task already selected by another candidate'}
-        evidence = terms_capture.capture(self.root, source)
-        data['terms_evidence'] = evidence
-        if evidence.get('ok') and not evidence.get('match'):
-            raise TaskFailure('Terms excerpt does not appear verbatim in the captured publisher '
-                              'document; quote one contiguous sentence exactly as the page writes it '
-                              '(no paraphrase, no added framing such as "This work is licensed under"), '
-                              'or correct terms_url')
+        verdict, reason = terms_capture.decide(self.root, source['source'])
+        if verdict != 'ready':
+            data['rights_decision'] = {'decision': verdict, 'reason': reason,
+                                       'metadata_url': source['source'].get('metadata_url')}
+            save(data)
+            return {'status': 'defer', 'reason': verdict + ': ' + reason}
         data['source'] = source
         try:
             data['observed_header'] = probe_source(source)
@@ -143,154 +141,130 @@ class Driver:
             raise BudgetWait('Existing benchmark runner is unavailable; no substitute is used')
         if config.get('enabled') is not True or config.get('cleanup_configured') is not True:
             raise BudgetWait('Worker policy or independent cleanup is not enabled')
+        if not terms_capture.verified(self.root, data['source']['source']):
+            return {'status': 'defer', 'reason': 'review: missing or changed publisher record'}
         if data.get('private_replay'):
             # Replay the frozen builder. Never generate a replacement on a retry.
             data['construction_attempt'] = attempt['id']
         if data.get('construction_attempt') != attempt['id']:
-            terms_failure = (data.get('source_terms_failure') or
-                             data.get('failure', {}).get('diagnostics', {}).get('failure.json', {}))
-            if terms_failure.get('error') == 'TermsEvidenceError' and data.get('construction'):
-                data['source_terms_failure'] = terms_failure
-                save(data)
-                repair = self.model.run(attempt['id'], task_prompts.repair_terms(
-                    data['source'], terms_failure), research=True)
-                if repair.get('verdict') != 'ready':
-                    return {'status': 'reject', 'reason': repair.get('reason', 'Source terms remain unsupported')}
-                fields = repair.get('source')
-                allowed = {'documentation_url', 'terms_url', 'terms_excerpt', 'license',
-                           'attribution', 'citation', 'redistribution'}
-                if not isinstance(fields, dict) or set(fields) != allowed:
-                    raise TaskFailure('Terms repair may change only the declared source-evidence fields')
-                updated = {**data['source'], 'source': {**data['source']['source'], **fields},
-                           'evidence': repair.get('evidence')}
-                validate_source(updated)
-                data.setdefault('source_terms_repairs', []).append(
-                    {'attempt': attempt['id'], 'previous_source': data['source'], 'proposal': repair})
-                # Reuse the paid builder; only source evidence changed. The new
-                # immutable worker bundle must prove the corrected claims again.
-                data.update(source=updated, construction_attempt=attempt['id'])
-                data.pop('source_terms_failure', None)
-            else:
-                example = read_json(self.root / 'skills/dataset-qualification/fixtures/corrected/quality.json')
-                previous = data.get('construction_draft') or data.get('construction')
-                recovery = next((data[key] for key in ('feature_contract_recovery', 'json_closure_recovery')
-                                 if data.get(key, {}).get('used') is False), {})
-                recovering = bool(recovery)
-                failure = data.get('failure')
-                text_draft = None if recovering else data.get('construction_text_draft')
-                # A parsed model response can fail the construction contract
-                # before it becomes an executable proposal. Reuse those paid
-                # bytes as repair input rather than generating from scratch.
-                if not recovering and isinstance(failure, dict) and failure.get('stage') == 'build':
-                    cached = self.root / '.factory/model-tasks' / failure.get('attempt', 'absent') / 'response.json'
-                    if cached.is_file() and cached.stat().st_size <= 256 * 1024:
-                        previous = construction.merge_repair(previous, read_json(cached))
-                        text_draft = None
-                        data.pop('construction_text_draft', None)
-                        try:
-                            construction.validate(previous)
-                        except FactoryError as exc:
-                            failure = {**failure, 'reason': str(exc)}
-                        data['construction_draft'] = previous
-                        save(data)
-                    elif failure.get('reason', '').startswith('Model response is not JSON'):
-                        raw = cached.with_name('response.txt')
-                        if raw.is_file() and raw.stat().st_size < 128 * 1024:
-                            retained = raw.read_text()
-                            prompt = task_prompts.construction_json_repair(retained, failure['reason'])
-                            if len(prompt.encode()) <= 128 * 1024:
-                                text_draft = {'response': retained, 'failure': failure['reason'],
-                                              'attempt': failure['attempt']}
-                                data['construction_text_draft'] = text_draft
-                                save(data)
-                if data.get('pending_semantic_review'):
-                    failure = {'latest_failure': failure, 'semantic_review': data['pending_semantic_review']}
-                if previous and (defect := construction.known_defect(self.root, previous)):
-                    failure = {'latest_failure': failure, 'known_construction_defect': defect}
-                access_error = (data.get('pending_access_failure') or
-                                data.get('failure', {}).get('diagnostics', {}).get('failure.json', {}))
-                diagnostic = str(access_error.get('diagnostic', ''))
-                access_history = data.get('source_access_research', [])
-                if (not recovering and not data.get('pending_access_research') and
-                        (re.search(r'HTTP Error (?:403|404|410)\b', diagnostic)
-                         or '<!doctype html' in diagnostic.lower())):
-                    data['pending_access_failure'] = access_error; save(data)
-                    if access_history and access_history[-1]['attempt'] == attempt['id']:
-                        researched = access_history[-1]['proposal']
-                    else:
-                        researched = self.model.run(attempt['id'] + '-access',
-                            task_prompts.repair_access(data['source'], access_error), research=True)
-                        data.setdefault('source_access_research', []).append(
-                            {'attempt': attempt['id'], 'proposal': researched}); save(data)
-                    if researched.get('verdict') != 'ready':
-                        return {'status': 'defer', 'reason': researched.get('reason', 'Source access remains unresolved')}
-                    if (not isinstance(researched.get('source_access_recipe'), str)
-                            or not researched['source_access_recipe'].strip() or not researched.get('evidence')):
-                        raise TaskFailure('Access research needs a recipe and supporting source evidence')
-                    data['pending_access_research'] = researched; save(data)
-                access_research = data.get('pending_access_research')
-                if access_research:
-                    failure = {'latest_failure': failure, 'source_access_research': access_research}
-                observed = data.get('observed_header') or None
-                if not text_draft and 'observed_header' not in data:
-                    try:
-                        observed = probe_source(data['source'])
-                    except Exception:                                   # probe is advisory only
-                        observed = None
-                    data['observed_header'] = observed
-                    save(data)
-                prompt = (task_prompts.construction_json_repair(text_draft['response'], text_draft['failure'])
-                          if text_draft else task_prompts.construction(data['source'], example, failure, previous,
-                                                                       observed=observed))
-                # A saved paid proposal rejected only by the former group/name
-                # mismatch can proceed once the corrected contract validates it.
-                # It still needs worker qualification and semantic review.
-                prior_failure = data.get('failure', {})
-                reuse = (previous is not None and (recovering or (prior_failure.get('stage') == 'build'
-                         and prior_failure.get('reason') ==
-                         'Feature descriptions may only name distinct existing source features')))
-                if reuse:
+            example = read_json(self.root / 'skills/dataset-qualification/fixtures/corrected/quality.json')
+            previous = data.get('construction_draft') or data.get('construction')
+            recovery = next((data[key] for key in ('feature_contract_recovery', 'json_closure_recovery')
+                             if data.get(key, {}).get('used') is False), {})
+            recovering = bool(recovery)
+            failure = data.get('failure')
+            text_draft = None if recovering else data.get('construction_text_draft')
+            # A parsed model response can fail the construction contract
+            # before it becomes an executable proposal. Reuse those paid
+            # bytes as repair input rather than generating from scratch.
+            if not recovering and isinstance(failure, dict) and failure.get('stage') == 'build':
+                cached = self.root / '.factory/model-tasks' / failure.get('attempt', 'absent') / 'response.json'
+                if cached.is_file() and cached.stat().st_size <= 256 * 1024:
+                    previous = construction.merge_repair(previous, read_json(cached))
+                    text_draft = None
+                    data.pop('construction_text_draft', None)
                     try:
                         construction.validate(previous)
-                        construction.describe_task(data['source'], previous)
-                    except (FactoryError, ValueError, KeyError, TypeError):
-                        reuse = False
-                if reuse:
-                    response = previous
-                    data.setdefault('construction_reuse', []).append(
-                        {'attempt': attempt['id'], 'from_attempt': (recovery['from_attempt'] if recovering
-                                                                  else prior_failure.get('attempt')),
-                         'reason': recovery.get('reason', 'Saved proposal passes corrected feature-description contract')})
+                    except FactoryError as exc:
+                        failure = {**failure, 'reason': str(exc)}
+                    data['construction_draft'] = previous
+                    save(data)
+                elif failure.get('reason', '').startswith('Model response is not JSON'):
+                    raw = cached.with_name('response.txt')
+                    if raw.is_file() and raw.stat().st_size < 128 * 1024:
+                        retained = raw.read_text()
+                        prompt = task_prompts.construction_json_repair(retained, failure['reason'])
+                        if len(prompt.encode()) <= 128 * 1024:
+                            text_draft = {'response': retained, 'failure': failure['reason'],
+                                          'attempt': failure['attempt']}
+                            data['construction_text_draft'] = text_draft
+                            save(data)
+            if data.get('pending_semantic_review'):
+                failure = {'latest_failure': failure, 'semantic_review': data['pending_semantic_review']}
+            if previous and (defect := construction.known_defect(self.root, previous)):
+                failure = {'latest_failure': failure, 'known_construction_defect': defect}
+            access_error = (data.get('pending_access_failure') or
+                            data.get('failure', {}).get('diagnostics', {}).get('failure.json', {}))
+            diagnostic = str(access_error.get('diagnostic', ''))
+            access_history = data.get('source_access_research', [])
+            if (not recovering and not data.get('pending_access_research') and
+                    (re.search(r'HTTP Error (?:403|404|410)\b', diagnostic)
+                     or '<!doctype html' in diagnostic.lower())):
+                data['pending_access_failure'] = access_error; save(data)
+                if access_history and access_history[-1]['attempt'] == attempt['id']:
+                    researched = access_history[-1]['proposal']
                 else:
-                    response = self.model.run(attempt['id'], prompt, construction=True)
-                if access_research and 'source_access_recipe' not in response:
-                    response = {**response, 'source_access_recipe': access_research['source_access_recipe']}
-                response = construction.merge_repair(previous, response)
-                data['construction_draft'] = response
+                    researched = self.model.run(attempt['id'] + '-access',
+                        task_prompts.repair_access(data['source'], access_error), research=True)
+                    data.setdefault('source_access_research', []).append(
+                        {'attempt': attempt['id'], 'proposal': researched}); save(data)
+                if researched.get('verdict') != 'ready':
+                    return {'status': 'defer', 'reason': researched.get('reason', 'Source access remains unresolved')}
+                if (not isinstance(researched.get('source_access_recipe'), str)
+                        or not researched['source_access_recipe'].strip() or not researched.get('evidence')):
+                    raise TaskFailure('Access research needs a recipe and supporting source evidence')
+                data['pending_access_research'] = researched; save(data)
+            access_research = data.get('pending_access_research')
+            if access_research:
+                failure = {'latest_failure': failure, 'source_access_research': access_research}
+            observed = data.get('observed_header') or None
+            if not text_draft and 'observed_header' not in data:
+                try:
+                    observed = probe_source(data['source'])
+                except Exception:                                   # probe is advisory only
+                    observed = None
+                data['observed_header'] = observed
                 save(data)
-                construction.validate(response)
-                described = construction.describe_task(data['source'], response)
-                if described['task'] != data['source']['task']:
-                    data.setdefault('task_description_history', []).append(
-                        {'attempt': attempt['id'], 'previous_task': data['source']['task']})
-                if described.get('construction') != data['source'].get('construction'):
-                    data.setdefault('source_description_history', []).append(
-                        {'attempt': attempt['id'], 'previous_construction': data['source'].get('construction')})
-                data['source'] = described
-                data.update(construction=response, construction_attempt=attempt['id'])
-                if recovering:
-                    recovery['used'] = True
-                data.pop('construction_draft', None)
-                data.pop('construction_text_draft', None)
-                data.pop('pending_access_research', None)
-                data.pop('pending_access_failure', None)
+            prompt = (task_prompts.construction_json_repair(text_draft['response'], text_draft['failure'])
+                      if text_draft else task_prompts.construction(data['source'], example, failure, previous,
+                                                                   observed=observed))
+            # A saved paid proposal rejected only by the former group/name
+            # mismatch can proceed once the corrected contract validates it.
+            # It still needs worker qualification and semantic review.
+            prior_failure = data.get('failure', {})
+            reuse = (previous is not None and (recovering or (prior_failure.get('stage') == 'build'
+                     and prior_failure.get('reason') ==
+                     'Feature descriptions may only name distinct existing source features')))
+            if reuse:
+                try:
+                    construction.validate(previous)
+                    construction.describe_task(data['source'], previous)
+                except (FactoryError, ValueError, KeyError, TypeError):
+                    reuse = False
+            if reuse:
+                response = previous
+                data.setdefault('construction_reuse', []).append(
+                    {'attempt': attempt['id'], 'from_attempt': (recovery['from_attempt'] if recovering
+                                                              else prior_failure.get('attempt')),
+                     'reason': recovery.get('reason', 'Saved proposal passes corrected feature-description contract')})
+            else:
+                response = self.model.run(attempt['id'], prompt, construction=True)
+            if access_research and 'source_access_recipe' not in response:
+                response = {**response, 'source_access_recipe': access_research['source_access_recipe']}
+            response = construction.merge_repair(previous, response)
+            data['construction_draft'] = response
+            save(data)
+            construction.validate(response)
+            described = construction.describe_task(data['source'], response)
+            if described['task'] != data['source']['task']:
+                data.setdefault('task_description_history', []).append(
+                    {'attempt': attempt['id'], 'previous_task': data['source']['task']})
+            if described.get('construction') != data['source'].get('construction'):
+                data.setdefault('source_description_history', []).append(
+                    {'attempt': attempt['id'], 'previous_construction': data['source'].get('construction')})
+            data['source'] = described
+            data.update(construction=response, construction_attempt=attempt['id'])
+            if recovering:
+                recovery['used'] = True
+            data.pop('construction_draft', None)
+            data.pop('construction_text_draft', None)
+            data.pop('pending_access_research', None)
+            data.pop('pending_access_failure', None)
             data.pop('job', None)
             save(data)
         config['release_preempts'] = False
-        evidence = data.get('terms_evidence') or {}
-        terms_path = self.root / evidence['path'] if evidence.get('ok') and evidence.get('path') else None
         path = construction.assemble(self.root, attempt['id'], data['source'], data['construction'],
-                                     self.policy['worker'], config, terms_path=terms_path)
+                                     self.policy['worker'], config)
         data['job'] = {'id': attempt['id'], 'file': str(path.relative_to(self.root))}
         save(data)
         worker.launch(self.root, path, config)

@@ -9,7 +9,15 @@ from .reconciliation import advance_worker
 def publication_spec(root, policy, data, api):
     manifest = data['evidence']['MANIFEST.json']
     qualification = data['evidence']['qualification.json']
-    if (qualification.get('ok') is not True or data['evidence'].get('LICENSE-EVIDENCE.json', {}).get('ok') is not True
+    source = data['source']['source']
+    receipt = data['evidence'].get('LICENSE-EVIDENCE.json', {})
+    # The frozen control in the private trial still produces quote receipts.
+    if not (data['job']['id'].startswith('pv-') and receipt.get('excerpt_found') is True):
+        from .terms_capture import verified
+        if (manifest.get('source') != source or receipt.get('approval') != source.get('approval')
+                or not verified(root, source)):
+            raise FactoryError('Release rights differ from the approved publisher record')
+    if (qualification.get('ok') is not True or receipt.get('ok') is not True
             or data.get('review', {}).get('verdict') != 'accept'
             or data['review'].get('findings')
             or manifest['artifact_version'] != qualification['artifact']['artifact_version']['digest']
