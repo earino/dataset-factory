@@ -5,7 +5,6 @@ import random
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import time
 from types import ModuleType, SimpleNamespace
 
@@ -15,8 +14,8 @@ from .pipeline import advance, controller_lock, enabled
 from .state import Store, STAGES
 from .worker_budget import completed_charge
 
-OLD = '38f650fcbb9415b59aceb13dd3973f328a91b702'
-NEW = '5e2de189072acbbff2c90531af9b1e1a39abc105'
+OLD = '5e2de189072acbbff2c90531af9b1e1a39abc105'
+NEW = '7bc1619cdae725d95074c9176589ceaeb0e34cf3'
 SOURCES = (
     'Cambridge MA Commonwealth Connect service requests https://data.cambridgema.gov/Public-Works/Commonwealth-Connect-Service-Requests/2z9k-mv9g',
     'Vancouver issued building permits https://opendata.vancouver.ca/explore/assets/issued-building-permits/explore/',
@@ -25,7 +24,7 @@ SOURCES = (
     'Boston 311 service requests https://data.boston.gov/dataset/311-service-requests',
 )
 ROOT = Path(__file__).resolve().parents[1]
-PLAN = 'paired-20270101.json'
+PLAN = 'paired-licensing-7bc1619.json'
 
 
 @lru_cache(None)
@@ -46,8 +45,6 @@ def driver(root, policy, trial):
     commit = trial['commit']
     if commit not in (OLD, NEW):
         raise FactoryError('Unrecognized trial commit')
-    if commit == OLD:
-        sys.modules['factory.feasibility'] = module(OLD, 'feasibility')
     arm = module(commit, 'engine')
     arm.construction = module(commit, 'construction')
     arm.task_prompts = module(commit, 'task_prompts')
@@ -58,10 +55,12 @@ def driver(root, policy, trial):
         return shutil.copyfile(src, dst)
 
     arm.construction.shutil = SimpleNamespace(copyfile=copyfile)
-    # Both original arms used the discovery snapshot added before simplification.
-    capture = module(NEW, 'terms_capture')
-    arm.terms_capture = SimpleNamespace(capture=lambda base, source: capture.capture(
-        base, dict(source, dataset_id=trial['id'])))
+    capture = module(commit, 'terms_capture')
+    if commit == OLD:
+        arm.terms_capture = SimpleNamespace(capture=lambda base, source: capture.capture(
+            base, dict(source, dataset_id=trial['id'])))
+    else:
+        arm.terms_capture = capture
     discovery = arm.task_prompts.discovery
     arm.task_prompts.discovery = lambda context: (
         'Use only the following source. Choose a prediction task independently. '

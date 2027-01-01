@@ -35,6 +35,9 @@ class Paired(unittest.TestCase):
             spec = dict(dataset='d', version='v', artifact_version='a', source_repo='r', source_release=1)
             for commit in [trial.OLD, trial.NEW]:
                 driver = trial.driver(root, {'model': {}}, dict(commit=commit, index=0, id='pair-id'))
+                terms = driver.discover.__globals__['terms_capture']
+                self.assertEqual(commit == trial.NEW, hasattr(terms, 'decide'))
+                self.assertEqual(commit == trial.OLD, hasattr(terms, 'capture'))
                 construction = driver.build.__globals__['construction']
                 construction.shutil.copyfile(root/'workers/dataset_run.py', root/'runner.py')
                 self.assertEqual((root/'runner.py').read_bytes(), trial.pinned(commit, 'workers/dataset_run.py'))
