@@ -110,8 +110,11 @@ class ModelTasks:
         identifier(task_id)
         # Repairs include the accepted-size builder, semantic descriptor and
         # source evidence. The former 64 KiB bound rejected a real STATS19 repair.
-        if len(prompt.encode()) > 128 * 1024:
-            raise TaskFailure('Task context exceeds 128 KiB')
+        # Evaluation carries the construction, the measured evidence and the failed
+        # checks. 128 KiB rejected a built, qualified dataset (nfip-policy-midterm-
+        # cancellation); the task is still bounded, just at the review's real size.
+        if len(prompt.encode()) > 256 * 1024:
+            raise TaskFailure('Task context exceeds 256 KiB')
         directory = self.root / '.factory' / 'model-tasks' / task_id
         directory.mkdir(parents=True, exist_ok=True)
         response_path = directory / 'response.json'
