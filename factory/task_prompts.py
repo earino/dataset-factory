@@ -180,10 +180,12 @@ additional documentation. State missing semantic evidence honestly in constructi
 The quality object must pass the existing checks: it must contain target, features,
 id_columns, time_column, event_key_column, split_windows, timing, evaluation_contract
 and measurements. Set quality.features_documented_at to exactly "prediction_time";
-declare quality.vintage as {"kind": one of as_of|current_snapshot|mixed, "evidence": ...}
-and quality.selection as {"kind": "prediction_time", "evidence": ...}; and give
-quality.contract.limitations a non-empty value. A declaration without publisher
-evidence fails: say what supports each one.
+give quality.task.prediction_time in words. In quality.evaluation_contract set
+use (retrospective_research or historical_forecasting), access (isolated_rows,
+chronological or common_cutoff_batch), vintage (kind as_of, current_snapshot or
+mixed plus evidence), selection (kind prediction_time or outcome_conditioned plus
+evidence), limitations (nonempty), training_label_timing and feature_evidence.
+Give source, availability and status for every non-target CSV header in that map.
 Write only the files the task needs: build.py and the declared source files. The
 job directory is not data transport; a stray or hidden file fails the launch.
 Return ONLY a JSON object. For a first construction use:
@@ -202,6 +204,11 @@ Each CSV has identical columns, a binary 0/1 target, stable IDs, a time column,
 and only the declared features/carry columns. Sort deterministically.
 The target's CSV header must exactly equal quality.target; likewise use the exact
 declared ID, time, feature and carry-column names. Nothing renames columns for you.
+List time_column and event_key_column in carry_columns unless already IDs or
+features. Use actual header strings in all column lists. Never ship any raw
+label_source_columns or post_hoc_columns, even as IDs or carry columns. Give
+the derived binary target its own name. The worker measures high_cardinality_columns
+for declared features and carry columns. That list cannot authorize extra headers.
 No metrics, training, qualification or packaging in this function. Return a nonempty
 list of source checks: [{"check":"what was checked", "observed":"actual value",
 "expected":"publisher evidence or rule", "passed":true}]. Assert failures.
@@ -269,16 +276,24 @@ The controller fills name, target from your descriptor, positive_label=1, splits
 positive_events, expected_duplicate_ids and meta.json from the produced CSVs. You
 must provide time_column, event_key_column and fixed half-open split_windows.
 event_key_column names the event date/time used for conservative day clusters:
-the existing gate groups nonempty key[:10], not complete record identifiers.
+use ISO dates. Each of eval and holdout needs both classes, at least 30 positives
+and at least 20 distinct nonempty key[:10] days among positives. Report shortfalls
+honestly. Never move frozen windows or substitute IDs to inflate day counts.
 feature_evidence.status must be "verified", "assumed" or "unverified" (never
 "documented"). Without a full-row availability ledger, retrospective_research
 requires training_label_timing="unverified" and explicit limitations; "post_outcome"
 does not establish when training labels were available. timing.observations contains
 only actual ISO period_end/published dates. Keep unknown dates in assumptions,
 not in date fields, and never invent observations to satisfy a check.
-For administrative event records in current-vintage retrospective research, set
+For statistical_release set timing.features.source_kind accordingly and give at
+least one measured observation. Use nonnegative integer days. Maximum observed lag
+<= timing.features.published_days_after_period_end <=
+timing.prediction_instant.days_after_period_end. Cite the instant in
+timing.prediction_instant.citation. Positive feature lag requires kind="publication".
+For administrative event records in current or mixed retrospective snapshots, set
+timing.prediction_instant.kind="event_time" with citation and
 timing.features.source_kind="administrative_record". If there is no reporting
-period or known lag, use null period/lag values, not invented zero-day publication.
+period and no known lag, set both periods and both lags to null and observations to [].
 Declare timing.row_selection.fields and rule; its actual eligibility and any
 outcome conditioning must agree with evaluation_contract.selection. This records
 unverified event-time availability, never a historical forecasting claim.

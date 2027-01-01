@@ -183,6 +183,35 @@ def validate(response, *, declarations=True):
     return response
 
 
+def check_build_inputs(quality):
+    """Check proposed inputs after draft recovery, before creating a new bundle."""
+    from .model_tasks import TaskFailure
+    gate = _declaration_gate()
+    report = gate.Report(Path('construction-inputs'))
+    for key in ('features', 'id_columns', 'carry_columns', 'label_source_columns',
+                'post_hoc_columns'):
+        names = quality.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+            raise TaskFailure(f'quality.{key} needs a list of CSV column names')
+    for key in ('target', 'time_column', 'event_key_column'):
+        if not isinstance(quality[key], str) or not quality[key].strip():
+            raise TaskFailure(f'quality.{key} needs a CSV column name')
+    try:
+        gate.check_prediction_time(quality, report)
+    except (TypeError, AttributeError, ValueError) as exc:
+        raise TaskFailure(f'Malformed timing declarations: {exc}') from exc
+    inputs = set(quality['features'] + quality['id_columns'] + quality.get('carry_columns', []))
+    missing = {quality['time_column'], quality['event_key_column']} - inputs
+    forbidden = set(quality.get('label_source_columns', []) + quality.get('post_hoc_columns', []))
+    conflict = (inputs | {quality['target']}) & forbidden
+    if missing:
+        raise TaskFailure(f'leakage.declared_columns: add time/event fields to carry_columns: {sorted(missing)}')
+    if conflict:
+        raise TaskFailure(f'leakage.answer_source_absent: remove forbidden headers: {sorted(conflict)}')
+    if not report.ok:
+        raise TaskFailure('Construction timing: ' + json.dumps([r for r in report.results if not r['ok']]))
+
+
 def assemble(root, job_id, source, response, settings, worker_config, terms_path=None):
     root = Path(root)
     recorded = (root / 'jobs' / (job_id + '.json')).exists()
@@ -192,6 +221,8 @@ def assemble(root, job_id, source, response, settings, worker_config, terms_path
     if defect and not (root / 'jobs' / (job_id + '.json')).exists():
         from .model_tasks import TaskFailure
         raise TaskFailure('Known construction defect: ' + defect['issue'] + '; repair: ' + defect['repair'])
+    if not recorded:
+        check_build_inputs(response['quality'])
     target = root / '.factory/job-sources' / job_id
     if (target / 'job.json').exists():
         return target / 'job.json'
