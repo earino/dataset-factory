@@ -26,6 +26,64 @@ def source():
 
 
 class EngineTests(unittest.TestCase):
+    def test_private_replay_is_isolated_and_never_dispatches_publication(self):
+        from factory.engine import private_replay
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_json(root / 'config/local.json', {'pipeline_enabled': True, 'max_workers': 1})
+            write_json(root / 'config/pipeline.json', {'model': {}})
+            live = Store(root)
+            live.add('old', {'source': source(), 'construction': {'build_py': 'saved'},
+                             'evidence': {'MANIFEST.json': {'version': 'old-v'}}})
+            for _ in range(4):
+                live.finish(live.begin('old')['id'], {'status': 'done'})
+            before = live.path.read_bytes()
+            def build(candidate, attempt, data, save):
+                require(root, 'worker', job_id=attempt['id'])
+                self.assertEqual('saved', data['construction']['build_py'])
+                return {'status': 'done'}
+            spec = dict(dataset='original', version='v', artifact_version='a', source_repo='private', source_release=1)
+            with patch.object(Driver, 'build', side_effect=build) as launch, \
+                    patch.object(Driver, 'verify', return_value={'status': 'done'}), \
+                    patch('factory.worker.github'), patch('factory.construction.known_defect', return_value=None), \
+                    patch('factory.automatic_publication.publication_spec', return_value=spec), \
+                    patch('factory.automatic_publication.publish') as publish:
+                for _ in range(2):
+                    result = private_replay(root, 'old', 'trial')
+                    self.assertEqual('staged', result['status'])
+                    self.assertEqual(spec, result['receipt'])
+                publish.assert_not_called()
+                launch.assert_called_once()
+                with self.assertRaises(FactoryError):
+                    private_replay(root, 'other', 'trial')
+            self.assertEqual(before, live.path.read_bytes())
+            self.assertIsNone(live.get('trial'))
+
+    def test_private_publication_attempt_has_no_worker_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_json(root / 'config/local.json', {'pipeline_enabled': True})
+            store = Store(root, private=True)
+            store.add('trial', {})
+            for _ in range(3):
+                store.finish(store.begin('trial')['id'], {'status': 'done'})
+            with self.assertRaises(FactoryError):
+                require(root, 'worker', job_id=store.begin('trial')['id'])
+
+    def test_existing_job_goes_directly_to_collection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_json(root / 'config/local.json', {})
+            write_json(root / 'jobs/active.json', {'status': 'running'})
+            driver = Driver(root, {}, model=Mock())
+            with patch('factory.engine.advance_worker', return_value={'status': 'waiting'}) as collect, \
+                    patch('factory.worker.launch') as launch:
+                result = driver.build({}, {'id': 'active'}, {}, Mock())
+                self.assertEqual('waiting', result['status'])
+                collect.assert_called_once()
+                launch.assert_not_called()
+                driver.model.run.assert_not_called()
+
     def test_worker_declaration_failures_are_rejected_before_assembly(self):
         from factory.construction import validate, _declaration_gate
         repo = Path(__file__).resolve().parents[1]
@@ -115,7 +173,7 @@ class EngineTests(unittest.TestCase):
             state = {'construction':proposal,'evidence':{'qualification.json':{'ok':True}}}
             driver = Driver(root, {}, model=model)
             for _ in range(2):
-                result = driver.evaluate({}, {'id':'review'}, state, lambda value:None)
+                result = driver.verify({}, {'id':'review'}, state, lambda value:None)
                 self.assertEqual('repair', result['status'])
             self.assertEqual(1, len(state['semantic_repairs']))
             self.assertIn('training labels only', state['pending_semantic_review']['findings'][0]['repair'])
@@ -192,95 +250,6 @@ class EngineTests(unittest.TestCase):
             self.assertNotIn(key, recovered['quality'])
         with self.assertRaises(FactoryError):
             merge_repair(prior, {**decoded, 'construction_notes':'Conflicting top-level note'})
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); store = Store(root)
-            data = {'source':describe_task(original, prior), 'construction':prior,
-                    'feature_contract_recovery':{'used':True}}
-            store.add('bridge', data); store.finish(store.begin('bridge')['id'], {'status':'done'})
-            for i in range(7):
-                attempt = store.begin('bridge')
-                reason = 'Model response is not JSON: Expecting delimiter'
-                if i == 6:
-                    paid = attempt['id']
-                    path = root / '.factory/model-tasks' / paid; path.mkdir(parents=True)
-                    (path / 'response.txt').write_text(raw)
-                store.finish(attempt['id'], {'status':'retry','reason':reason,
-                    'retry_scope':'worker' if i == 5 else 'task'}, max_attempts=100 if i < 6 else 5)
-            history = store.attempts('bridge')
-            store.reconcile_completed_json()
-            self.assertEqual('build', store.get('bridge')['stage'])
-            self.assertEqual(history, store.attempts('bridge'))
-            write_json(root / 'config/local.json', {'enabled':True,'cleanup_configured':True})
-            write_json(root / 'skills/dataset-qualification/fixtures/corrected/quality.json', {})
-            harness = root / 'harness/task_template'; harness.mkdir(parents=True)
-            for name in ('train.py','validate.py','validate.sh'): (harness/name).write_text('# fixture')
-            model = Mock(); model.run.side_effect = AssertionError('Reuse paid source repair')
-            attempt = store.begin('bridge')
-            with patch.dict(os.environ, {'FACTORY_BENCHMARK_ROOT':str(harness.parent)}), \
-                    patch('factory.engine.construction.assemble', side_effect=FactoryError('Stop at bundle')) as assemble:
-                result = Driver(root, {'worker':{}}, model=model).execute(
-                    store.get('bridge'), attempt, lambda data:store.save(attempt['id'],data))
-            model.run.assert_not_called()
-            actual_source, actual_proposal = assemble.call_args.args[2:4]
-            self.assertEqual(recovered, actual_proposal)
-            self.assertEqual(recovered['source_access_recipe'], actual_source['construction']['access_recipe'])
-            self.assertEqual(paid, store.get('bridge')['data']['construction_reuse'][0]['from_attempt'])
-            store.finish(attempt['id'], result, max_attempts=5)
-            store.reconcile_completed_json()
-            self.assertEqual('deferred', store.get('bridge')['stage'])
-
-    def test_deferred_pre_worker_name_and_json_failures_reuse_latest_valid_proposal_once(self):
-        evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite'
-        original = json.loads((evidence / 'bridge-source15-build1/discovery-response.json').read_text())
-        prior = json.loads((evidence / 'bridge-deferral-state/build3-response.json').read_text())
-        naming = 'Feature descriptions may only name distinct existing source features'
-        for excluded in (None, 'worker', 'changed_reason', 'invalid', 'job', 'rejected'):
-            with self.subTest(excluded=excluded), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); store = Store(root); store.add('bridge', {'source': original})
-                store.finish(store.begin('bridge')['id'], {'status':'done'})
-                for i in range(5):
-                    attempt = store.begin('bridge')
-                    if i == 2:
-                        paid_attempt = attempt['id']
-                        write_json(root / '.factory/model-tasks' / paid_attempt / 'response.json',
-                                   {} if excluded == 'invalid' else prior)
-                    reason = naming if i < 3 else 'Model response is not JSON: invalid'
-                    scope = 'worker' if excluded == 'worker' else 'task'
-                    store.finish(attempt['id'], {'status':'retry','reason':reason,'retry_scope':scope}, max_attempts=5)
-                if excluded in ('changed_reason','job','rejected'):
-                    with store.connect() as db:
-                        if excluded == 'changed_reason':
-                            db.execute("UPDATE candidates SET reason='Independent decision'")
-                        elif excluded == 'rejected':
-                            db.execute("UPDATE candidates SET stage='rejected'")
-                        else:
-                            db.execute('UPDATE candidates SET data=?',
-                                       (json.dumps({'source':original,'job':{'id':'old'}}),))
-                history = store.attempts('bridge')
-                store.reconcile_feature_descriptions()
-                self.assertEqual(history, store.attempts('bridge'))
-                candidate = store.get('bridge')
-                if excluded:
-                    self.assertNotEqual('build', candidate['stage']); continue
-                self.assertEqual('build', candidate['stage'])
-                self.assertEqual(paid_attempt, candidate['data']['feature_contract_recovery']['from_attempt'])
-                write_json(root / 'config/local.json', {'enabled':True,'cleanup_configured':True})
-                write_json(root / 'skills/dataset-qualification/fixtures/corrected/quality.json', {})
-                harness = root / 'harness/task_template'; harness.mkdir(parents=True)
-                for name in ('train.py','validate.py','validate.sh'): (harness/name).write_text('# fixture')
-                model = Mock(); model.run.side_effect = AssertionError('Do not repeat paid construction')
-                attempt = store.begin('bridge')
-                with patch.dict(os.environ, {'FACTORY_BENCHMARK_ROOT':str(harness.parent)}), \
-                        patch('factory.engine.construction.assemble', side_effect=FactoryError('Stop at bundle')) as assemble:
-                    result = Driver(root, {'worker':{}}, model=model).execute(
-                        candidate, attempt, lambda data: store.save(attempt['id'], data))
-                model.run.assert_not_called()
-                self.assertEqual(prior['build_py'], assemble.call_args.args[3]['build_py'])
-                self.assertTrue(store.get('bridge')['data']['feature_contract_recovery']['used'])
-                store.finish(attempt['id'], result, max_attempts=5)
-                store.reconcile_feature_descriptions()
-                self.assertEqual('deferred', store.get('bridge')['stage'])
-
     def test_saved_bridge_columns_refine_groups_without_another_model_call(self):
         from factory.construction import describe_task
         evidence = Path(__file__).resolve().parents[1] / 'audits/rewrite'
@@ -312,7 +281,7 @@ class EngineTests(unittest.TestCase):
                 **{n:{} for n in ('evaluation.json','source-checks.json','SOURCES.json','LICENSE-EVIDENCE.json')}}
             model.run.side_effect = None; model.run.return_value = {'verdict':'repair','reason':'Unit review',
                 'findings':[{'issue':'Unit evidence required'}]}
-            result = Driver(root, {}, model=model).evaluate({}, {'id':'review'}, data, lambda value: None)
+            result = Driver(root, {}, model=model).verify({}, {'id':'review'}, data, lambda value: None)
             self.assertEqual('repair', result['status'])
             self.assertIn('"original_feature_plan":', model.run.call_args.args[1])
             self.assertIn('"name": "component_ratings"', model.run.call_args.args[1])
@@ -434,7 +403,7 @@ class EngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             driver = Driver(tmp, {}, model=model)
             for _ in range(2):
-                outcome = driver.evaluate({}, {'id': 'review-1'}, data, lambda value: None)
+                outcome = driver.verify({}, {'id': 'review-1'}, data, lambda value: None)
             self.assertEqual('repair', outcome['status'])
             self.assertEqual(review, data['pending_semantic_review'])
             self.assertEqual(1, len(data['semantic_repairs']))

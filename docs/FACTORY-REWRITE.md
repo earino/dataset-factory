@@ -8,6 +8,23 @@ checksums, evidence and tags remain intact.
 
 ## January 2027 simplification
 
+The active Python controller has four operations.
+
+1. **Discover** records the source, terms, decision and frozen windows.
+2. **Build** runs one worker. A saved job goes directly to collection.
+3. **Verify** reviews the worker's full qualification, acceptance, measured
+   baseline and source semantics. Existing SQLite rows retain the name `evaluate`.
+4. **Publish** checks the manifest against staging and prepares the transfer.
+   A private run ends at that check. Public release requires operator approval.
+
+For a private rebuild of an existing release while the scheduler is off, run
+`sh scripts/scout-factory private SOURCE_ID TRIAL_ID`. Repeat the same command
+after the reported `next_run` until staged, deferred or rejected. It reuses the
+published source decision and Python builder, fetches the real inputs, and
+requires a new review. The separate private ledger uses the same coordinator
+lock, job ledger, worker allowance and cleanup. A failed trial stops. It cannot
+dispatch a public transfer. Do not start a scheduled tick for this test.
+
 Production is paused. Keep the existing SQLite ledger and one worker. Discovery
 waits when builds, reviews and releases fill the configured queue. Resume active
 and budget-held attempts under their existing IDs. Historical repair routines

@@ -72,16 +72,18 @@ def tick(root, driver, *, max_attempts=3, prepare=None, gate=None, max_pending=N
         candidates = store.eligible(limit=1, max_pending=max_pending)
         if not candidates:
             return {'status': 'idle'}
-        candidate = candidates[0]
-        attempt = store.begin(candidate['id'])
-        # Drivers checkpoint stable operation identities through save before calls.
-        # An unhandled crash leaves this attempt running; the next tick resumes it.
-        outcome = driver.execute(candidate, attempt, lambda data: store.save(attempt['id'], data))
-        stage_cap = 8
-        policy_path = root / 'config/pipeline.json'
-        if policy_path.is_file():
-            stage_cap = int(read_json(policy_path).get('max_stage_attempts', 8))
-        current = store.finish(attempt['id'], outcome, max_attempts=max_attempts,
-                               max_stage_attempts=stage_cap)
-        return {'status': outcome['status'], 'candidate': current['id'],
-                'stage': current['stage'], 'attempt': attempt['id'], 'reason': current['reason']}
+        policy_path = Path(root) / 'config/pipeline.json'
+        stage_cap = int(read_json(policy_path).get('max_stage_attempts', 8)) if policy_path.is_file() else 8
+        return advance(store, driver, candidates[0], max_attempts, stage_cap)
+
+
+def advance(store, driver, candidate, max_attempts, stage_cap):
+    """Run one operation under the controller lock, with durable checkpoints."""
+    attempt = store.begin(candidate['id'])
+    # Drivers checkpoint stable operation identities through save before calls.
+    # An unhandled crash leaves this attempt running; the next tick resumes it.
+    outcome = driver.execute(candidate, attempt, lambda data: store.save(attempt['id'], data))
+    current = store.finish(attempt['id'], outcome, max_attempts=max_attempts,
+                           max_stage_attempts=stage_cap)
+    return {'status': outcome['status'], 'candidate': current['id'],
+            'stage': current['stage'], 'attempt': attempt['id'], 'reason': current['reason']}

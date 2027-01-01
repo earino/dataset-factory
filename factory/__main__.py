@@ -46,6 +46,9 @@ def main(argv=None):
     run = commands.add_parser('run', help='One deterministic autonomous factory tick')
     run.add_argument('--once', action='store_true', required=True)
     run.add_argument('--config', type=Path)
+    private = commands.add_parser('private', help='Rebuild a published candidate into private staging only')
+    private.add_argument('source_id')
+    private.add_argument('trial', help='Reuse this ID to resume the same private build')
     commands.add_parser('status', help='Read replacement lifecycle state without a model')
     candidate = commands.add_parser("candidate", help="Track source investigations")
     actions = candidate.add_subparsers(dest="action", required=True)
@@ -75,6 +78,9 @@ def main(argv=None):
             if args.require_worker_credentials:
                 result["errors"] = [f"{name}: missing or unusable" for name, state in result["worker_credentials"].items()
                                     if not state["ready"]]
+        elif args.command == 'private':
+            from .engine import private_replay
+            result = private_replay(root, args.source_id, args.trial)
         elif args.command == 'run':
             from .engine import run
             from .pipeline import enabled

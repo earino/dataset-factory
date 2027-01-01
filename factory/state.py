@@ -27,13 +27,14 @@ def record_semantic_repair(data, review, attempt_id):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, private=False):
         self.root = Path(root).resolve()
         folder = self.root / '.factory'
         if folder.is_symlink():
             raise FactoryError('Operational directory must not be a symlink')
         folder.mkdir(exist_ok=True)
-        self.path = folder / 'pipeline.sqlite3'
+        self.private = private
+        self.path = folder / ('private.sqlite3' if private else 'pipeline.sqlite3')
         if self.path.is_symlink():
             raise FactoryError('Operational database must not be a symlink')
         with self.connect() as db:
@@ -93,125 +94,6 @@ class Store:
             return dict(db.execute("""SELECT json_extract(data,'$.source.dataset_id') AS dataset,
                                       json_extract(data,'$.source.title') FROM candidates
                                       WHERE id != ? AND dataset IS NOT NULL ORDER BY created,id""", (exclude,)))
-
-    def reconcile_misrouted_reviews(self):
-        """Correct demonstrated review-routing bugs; preserve verdicts and attempt history."""
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            for row in db.execute("SELECT * FROM candidates WHERE stage='rejected'").fetchall():
-                data = json.loads(row['data']); review = data.get('review', {})
-                if review.get('verdict') == 'accept' and review.get('findings'):
-                    last = db.execute('SELECT * FROM attempts WHERE candidate=? ORDER BY started DESC,id DESC LIMIT 1',
-                                      (row['id'],)).fetchone()
-                    if (last and last['stage'] == 'evaluate' and last['status'] == 'reject'
-                            and json.loads(last['result']).get('reason') == REVIEW_CONTRACT_FAILURE
-                            and row['reason'] == REVIEW_CONTRACT_FAILURE
-                            and data.get('review_attempt') == last['id']
-                            and not data.get('review_contract_routing_corrected')):
-                        data['pending_semantic_review'] = review
-                        data['review_contract_routing_corrected'] = {
-                            'attempt': last['id'], 'previous_reason': row['reason'], 'corrected_at': time.time()}
-                        db.execute("UPDATE candidates SET stage='evaluate',data=?,updated=?,next_run=0,reason=? WHERE id=?",
-                                   (encoded(data), time.time(),
-                                    'Corrected contradictory review routing; bounded clarification required', row['id']))
-                    continue
-                if review.get('verdict') != 'repair' or not review.get('findings'):
-                    continue
-                last = db.execute('SELECT * FROM attempts WHERE candidate=? ORDER BY started DESC,id DESC LIMIT 1',
-                                  (row['id'],)).fetchone()
-                if (not last or last['stage'] != 'evaluate' or last['status'] != 'reject'
-                        or json.loads(last['result']).get('reason') != review.get('reason')
-                        or row['reason'] != review.get('reason') or data.get('review_routing_corrected')):
-                    continue
-                record_semantic_repair(data, review, last['id'])
-                data['review_routing_corrected'] = {'attempt': last['id'], 'previous_reason': row['reason'],
-                                                  'corrected_at': time.time()}
-                db.execute("UPDATE candidates SET stage='build',data=?,updated=?,next_run=0,reason=? WHERE id=?",
-                           (encoded(data), time.time(), 'Corrected repair verdict routing; fresh construction and review required', row['id']))
-
-    def reconcile_feature_descriptions(self):
-        """Recover pre-worker proposals exhausted under the obsolete name rule once."""
-        from . import construction
-        naming = 'Feature descriptions may only name distinct existing source features'
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            for row in db.execute("SELECT * FROM candidates WHERE stage='deferred'").fetchall():
-                data = json.loads(row['data'])
-                if (data.get('feature_contract_recovery') or
-                        any(data.get(k) for k in ('construction', 'job', 'evidence', 'publication_job'))):
-                    continue
-                attempts = db.execute('SELECT * FROM attempts WHERE candidate=? ORDER BY started,id',
-                                      (row['id'],)).fetchall()
-                builds = [a for a in attempts if a['stage'] == 'build']
-                results = [json.loads(a['result']) for a in builds]
-                if (not builds or attempts[-1]['id'] != builds[-1]['id'] or
-                        row['reason'] != 'Attempt limit reached: ' + results[-1].get('reason', '') or
-                        any(a['status'] != 'retry' or r.get('retry_scope', 'task') != 'task' or
-                            not (r.get('reason') == naming or
-                                 r.get('reason', '').startswith('Model response is not JSON:'))
-                            for a, r in zip(builds, results))):
-                    continue
-                for attempt, result in reversed(list(zip(builds, results))):
-                    if result.get('reason') != naming:
-                        continue
-                    cached = self.root / '.factory/model-tasks' / identifier(attempt['id']) / 'response.json'
-                    if not cached.is_file() or cached.stat().st_size > 256 * 1024:
-                        continue
-                    try:
-                        proposal = json.loads(cached.read_text())
-                        construction.validate(proposal)
-                        construction.describe_task(data['source'], proposal)
-                    except (FactoryError, ValueError, KeyError, TypeError):
-                        continue
-                    data['construction_draft'] = proposal
-                    data['feature_contract_recovery'] = {
-                        'from_attempt': attempt['id'], 'previous_reason': row['reason'],
-                        'reconciled_at': time.time(), 'used': False}
-                    db.execute("UPDATE candidates SET stage='build',data=?,updated=?,next_run=0,reason=? WHERE id=?",
-                               (encoded(data), time.time(), 'Saved proposal passes corrected feature contract', row['id']))
-                    break
-
-    def reconcile_completed_json(self):
-        """Reuse a paid construction deferred solely for its missing final brace."""
-        from . import construction
-        from .model_tasks import parse_response
-        with self.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            for row in db.execute("SELECT * FROM candidates WHERE stage='deferred'").fetchall():
-                data = json.loads(row['data'])
-                if data.get('json_closure_recovery'):
-                    continue
-                last = db.execute('SELECT * FROM attempts WHERE candidate=? ORDER BY started DESC,id DESC LIMIT 1',
-                                  (row['id'],)).fetchone()
-                result = json.loads(last['result']) if last else {}
-                if (not last or last['stage'] != 'build' or last['status'] != 'retry'
-                        or result.get('retry_scope', 'task') != 'task'
-                        or not result.get('reason', '').startswith('Model response is not JSON:')
-                        or row['reason'] != 'Attempt limit reached: ' + result['reason']):
-                    continue
-                cached = self.root / '.factory/model-tasks' / identifier(last['id']) / 'response.txt'
-                if not cached.is_file() or cached.stat().st_size >= 256 * 1024:
-                    continue
-                raw = cached.read_text().strip()
-                try:
-                    json.loads(raw)
-                    continue  # A valid response is not this parser-recovery class.
-                except json.JSONDecodeError as exc:
-                    if not (exc.pos == len(raw) and raw.startswith('{') and raw.endswith('}')):
-                        continue
-                try:
-                    proposal = construction.merge_repair(
-                        data.get('construction_draft') or data.get('construction'), parse_response(raw))
-                    construction.validate(proposal)
-                    construction.describe_task(data['source'], proposal)
-                except (FactoryError, ValueError, KeyError, TypeError):
-                    continue
-                data['construction_draft'] = proposal
-                data['json_closure_recovery'] = {'from_attempt': last['id'], 'used': False,
-                    'previous_reason': row['reason'], 'reconciled_at': time.time(),
-                    'reason': 'Recovered missing final object brace; normalized construction envelope'}
-                db.execute("UPDATE candidates SET stage='build',data=?,updated=?,next_run=0,reason=? WHERE id=?",
-                           (encoded(data), time.time(), 'Saved construction recovered from final-brace failure', row['id']))
 
     def resume_admitted_tasks(self, admitted):
         """Recheck a pre-call admission wait without changing its attempt or stage."""
@@ -280,7 +162,8 @@ class Store:
             # Job identifiers use this stable attempt identity, including after a restart.
             import hashlib
             prefix = hashlib.sha256(candidate_id.encode()).hexdigest()[:12]
-            attempt_id = f'rw-{prefix}-{candidate["stage"]}-{ordinal}'
+            namespace = 'pv' if self.private else 'rw'
+            attempt_id = f'{namespace}-{prefix}-{candidate["stage"]}-{ordinal}'
             db.execute('INSERT INTO attempts(id,candidate,stage,ordinal,status,started) VALUES(?,?,?,?,?,?)',
                        (attempt_id, candidate_id, candidate['stage'], ordinal, 'running', time.time()))
             return dict(db.execute('SELECT * FROM attempts WHERE id=?', (attempt_id,)).fetchone())
@@ -311,39 +194,25 @@ class Store:
             stage = attempt['stage']
             if status == 'repair' and stage != 'evaluate':
                 raise FactoryError('Only semantic evaluation can request reconstruction')
-            # Model/startup failures and real construction failures have separate
-            # bounded allowances. Ordinals remain unique history, not a counter
-            # of how many times the builder has actually run.
-            failures = 1 + sum(json.loads(row['result']).get('retry_scope', 'task') == scope
-                               for row in db.execute(
-                                   "SELECT result FROM attempts WHERE candidate=? AND stage=? AND status='retry'",
-                                   (attempt['candidate'], stage)))
-            # One stage must not consume two full scope allowances. Count every
-            # retry for the stage, ignoring a revival boundary when one is recorded.
-            row = db.execute('SELECT data FROM candidates WHERE id=?', (attempt['candidate'],)).fetchone()
-            try:
-                candidate_data = json.loads(row['data']) if row else {}
-            except ValueError:
-                candidate_data = {}
-            since = 0.0
-            revived = candidate_data.get('revived_at')
-            if isinstance(revived, str):
+            if status == 'retry':
+                # Count failures only on retry, never when polling or completing work.
+                failures = total = 1
+                revived = db.execute("SELECT json_extract(data,'$.revived_at') FROM candidates WHERE id=?",
+                                     (attempt['candidate'],)).fetchone()[0]
                 try:
-                    since = datetime.datetime.fromisoformat(revived.replace('Z', '+00:00')).timestamp()
+                    since = datetime.datetime.fromisoformat(str(revived).replace('Z', '+00:00')).timestamp()
                 except ValueError:
-                    since = 0.0
-            total = 1 + db.execute(
-                "SELECT COUNT(*) FROM attempts WHERE candidate=? AND stage=? AND status='retry' AND started>=?",
-                (attempt['candidate'], stage, since)).fetchone()[0]
-            if stage == 'evaluate' and scope == 'task':
-                # Historical format failures were incorrectly recorded as dataset
-                # rejections. They still consume the normal bounded review allowance.
-                failures += sum(json.loads(row['result']).get('reason') == REVIEW_CONTRACT_FAILURE
-                                for row in db.execute(
-                                    "SELECT result FROM attempts WHERE candidate=? AND stage='evaluate' AND status='reject'",
-                                    (attempt['candidate'],)))
+                    since = 0
+                for row in db.execute("SELECT status,started,result FROM attempts WHERE candidate=? AND stage=? "
+                                      "AND status IN ('retry','reject')", (attempt['candidate'], stage)):
+                    result = json.loads(row['result'])
+                    if row['status'] == 'retry':
+                        failures += result.get('retry_scope', 'task') == scope
+                        total += row['started'] >= since
+                    elif stage == 'evaluate' and scope == 'task' and result.get('reason') == REVIEW_CONTRACT_FAILURE:
+                        failures += 1
             if status == 'done':
-                stage = NEXT[stage]
+                stage = 'staged' if self.private and stage == 'publish' else NEXT[stage]
             elif status == 'reject':
                 stage = 'rejected'
             elif status == 'defer' or (status == 'retry' and

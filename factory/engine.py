@@ -53,7 +53,10 @@ class Driver:
     def execute(self, candidate, attempt, save):
         data = candidate['data']
         try:
-            return getattr(self, candidate['stage'])(candidate, attempt, data, save)
+            # Keep the existing ledger spelling for in-flight verification attempts.
+            operation = {'discover': self.discover, 'build': self.build,
+                         'evaluate': self.verify, 'publish': self.publish}[candidate['stage']]
+            return operation(candidate, attempt, data, save)
         except BudgetWait as exc:
             return {'status': 'waiting', 'reason': str(exc), 'delay': 3600}
         except (FactoryError, ValueError, KeyError, TypeError, OSError) as exc:
@@ -84,6 +87,16 @@ class Driver:
             return {'status': 'retry', 'reason': str(exc)[:1000]}
 
     def discover(self, candidate, attempt, data, save):
+        if data.get('private_replay'):
+            prior = Store(self.root).get(data['private_replay'])
+            if not prior or prior['stage'] != 'published' or not validate_source(prior['data']['source']):
+                raise TaskFailure('Replay requires a published source')
+            original = prior['data']
+            data.update(source=original['source'], construction=original['construction'],
+                        terms_evidence=original.get('terms_evidence'),
+                        original_version=original['evidence']['MANIFEST.json']['version'])
+            save(data)
+            return {'status': 'done', 'reason': 'Revalidated published source and reused frozen proposal'}
         selected = Store(self.root).selected_sources(candidate['id'])
         context = {'focus': data.get('focus', ''), 'already_selected': list(selected.values())}
         failure = data.get('failure', {})
@@ -121,11 +134,18 @@ class Driver:
 
     def build(self, candidate, attempt, data, save):
         config = read_json(self.root / 'config/local.json')
+        record = self.root / 'jobs' / (attempt['id'] + '.json')
+        if record.exists():
+            path = self.root / '.factory/job-sources' / attempt['id'] / 'job.json'
+            return self.collect(attempt, data, save, config, path)
         harness = Path(os.environ.get('FACTORY_BENCHMARK_ROOT', '/opt/data/harness_benchmark'))
         if not all((harness / 'task_template' / name).is_file() for name in ('train.py', 'validate.py', 'validate.sh')):
             raise BudgetWait('Existing benchmark runner is unavailable; no substitute is used')
         if config.get('enabled') is not True or config.get('cleanup_configured') is not True:
             raise BudgetWait('Worker policy or independent cleanup is not enabled')
+        if data.get('private_replay'):
+            # Replay the frozen builder. Never generate a replacement on a retry.
+            data['construction_attempt'] = attempt['id']
         if data.get('construction_attempt') != attempt['id']:
             terms_failure = (data.get('source_terms_failure') or
                              data.get('failure', {}).get('diagnostics', {}).get('failure.json', {}))
@@ -266,17 +286,18 @@ class Driver:
                 data.pop('pending_access_failure', None)
             data.pop('job', None)
             save(data)
-        # The replacement queue owns its own priority. Historical packaged records
-        # are preserved, not imported as live queue blockers or auto-approved.
         config['release_preempts'] = False
         evidence = data.get('terms_evidence') or {}
         terms_path = self.root / evidence['path'] if evidence.get('ok') and evidence.get('path') else None
         path = construction.assemble(self.root, attempt['id'], data['source'], data['construction'],
                                      self.policy['worker'], config, terms_path=terms_path)
-        data['job'] = {'id': attempt['id'], 'file': str(path.relative_to(self.root))}; save(data)
-        record_path = self.root / 'jobs' / (attempt['id'] + '.json')
-        if not record_path.exists():
-            worker.launch(self.root, path, config)
+        data['job'] = {'id': attempt['id'], 'file': str(path.relative_to(self.root))}
+        save(data)
+        worker.launch(self.root, path, config)
+        return self.collect(attempt, data, save, config, path)
+
+    def collect(self, attempt, data, save, config, path):
+        "Resume a paid build without rerunning the builder or launch checks."
         result = advance_worker(self.root, attempt['id'], config, job_file=path)
         if result['status'] == 'waiting':
             return result
@@ -313,7 +334,7 @@ class Driver:
         save(data)
         return {'status': 'done', 'reason': 'Full artifact constructed, qualified, accepted and measured on worker'}
 
-    def evaluate(self, candidate, attempt, data, save):
+    def verify(self, candidate, attempt, data, save):
         evidence = data['evidence']
         if evidence['qualification.json'].get('ok') is not True:
             return {'status': 'reject', 'reason': 'Full-artifact qualification did not pass'}
@@ -356,7 +377,14 @@ class Driver:
     def publish(self, candidate, attempt, data, save):
         if defect := construction.known_defect(self.root, data['construction']):
             return {'status':'defer', 'reason':'Known construction defect requires fresh construction: ' + defect['issue']}
-        from .automatic_publication import publish
+        from .automatic_publication import publish, publication_spec
+        if attempt['id'].startswith('pv-') or data.get('private_replay'):
+            config = read_json(self.root / 'config/local.json')
+            spec = publication_spec(self.root, self.policy, data, worker.github(config))
+            data['private_receipt'] = {k: spec[k] for k in ('dataset', 'version', 'artifact_version',
+                                                            'source_repo', 'source_release')}
+            save(data)
+            return {'status': 'done', 'reason': 'Private staging verified against accepted manifest'}
         return publish(self.root, self.policy, candidate, attempt, data, save)
 
 
@@ -388,3 +416,32 @@ def run(root, policy):
     return tick(root, driver, max_attempts=policy['max_attempts'],
                 prepare=lambda: seed(root, policy), gate=driver.gate,
                 max_pending=policy['max_pending_candidates'])
+
+
+def private_replay(root, source_id, trial):
+    """Advance one named replay to its next wait or terminal result. Never seed or tick."""
+    from .pipeline import advance, controller_lock, enabled
+    from .state import STAGES
+    root = Path(root)
+    with controller_lock(root) as acquired:
+        if not acquired:
+            return {'status': 'busy'}
+        if not enabled(root) or read_json(root / 'config/local.json')['max_workers'] != 1:
+            raise FactoryError('Private replay requires the configured single-worker controller')
+        policy = read_json(root / 'config/pipeline.json')
+        driver = Driver(root, policy)
+        store = Store(root, private=True)
+        candidate = store.add(trial, {'private_replay': identifier(source_id)})
+        if candidate['data'].get('private_replay') != source_id:
+            raise FactoryError('Trial ID already belongs to a different source')
+        while candidate['stage'] in STAGES and candidate['next_run'] <= time.time():
+            # One frozen build only. A failed trial must never generate another job.
+            result = advance(store, driver, candidate, 1, 1)
+            candidate = store.get(trial)
+            if result['status'] != 'done':
+                break
+        data = candidate['data']
+        return {'status': candidate['stage'], 'reason': candidate['reason'],
+                'next_run': candidate['next_run'], 'job': data.get('job', {}).get('id'),
+                'original_version': data.get('original_version'), 'receipt': data.get('private_receipt'),
+                'attempts': [{k: row[k] for k in ('id', 'status')} for row in store.attempts(trial)]}

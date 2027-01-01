@@ -45,11 +45,13 @@ def require(root, operation, *, job_id=None, bundle_sha256=None):
     if enabled(root):
         # The operator's replacement policy supersedes the old remediation hold,
         # but only the transactional controller may originate replacement jobs.
-        if operation == 'worker' and job_id and (Path(root) / '.factory/pipeline.sqlite3').is_file():
+        private = bool(job_id and job_id.startswith('pv-'))
+        ledger = 'private.sqlite3' if private else 'pipeline.sqlite3'
+        if operation == 'worker' and job_id and (Path(root) / '.factory' / ledger).is_file():
             from .state import Store
-            with Store(root).connect() as db:
+            with Store(root, private=private).connect() as db:
                 row = db.execute("SELECT stage FROM attempts WHERE id=? AND status='running'", (job_id,)).fetchone()
-            if row and row['stage'] in ('build', 'publish'):
+            if row and (row['stage'] == 'build' or (not private and row['stage'] == 'publish')):
                 return
         raise FactoryError('Replacement controller owns admission; superseded launch paths are disabled')
     value = policy(root)
