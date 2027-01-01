@@ -1,12 +1,9 @@
 import json
 from pathlib import Path
-import shutil
-import tempfile
 import unittest
 
 from factory import construction, task_prompts
 from factory.model_tasks import TaskFailure
-from workers import dataset_run
 
 FIXTURE = Path(__file__).resolve().parents[1] / 'skills/dataset-qualification/fixtures/corrected'
 
@@ -39,25 +36,21 @@ class BuildDeclarations(unittest.TestCase):
         with self.assertRaisesRegex(TaskFailure, 'features_available_at_instant'):
             construction.check_build_inputs(q)
 
-    def test_worker_measures_only_declared_inputs(self):
+    def test_cardinality_is_observed_but_cannot_authorize_headers(self):
         gate = construction._declaration_gate()
-        source = {'dataset_id': 'test', 'task': {'question': 'test', 'split_policy': 'fixed'}}
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'extract'
-            shutil.copytree(FIXTURE, root)
-            q = self.quality
-            q.pop('high_cardinality_columns')
-            result = dataset_run.finalize(root, {'quality': q}, source, gate=gate)
-            self.assertIn('response_datetime', result['high_cardinality_columns'])
-            self.assertNotIn('high_cardinality_columns', q)
-            q['carry_columns'] = []
-            q['high_cardinality_columns'] = ['response_datetime']
-            result = dataset_run.finalize(root, {'quality': q}, source, gate=gate)
-            columns = {s: gate.read_columns(root / f) for s, f in result['splits'].items()}
-            report = gate.Report(root)
-            gate.check_leakage(root, result, report, columns)
-            self.assertIn('leakage.declared_columns', report.failed_checks)
-            self.assertIn('leakage.high_cardinality_declared', report.failed_checks)
+        q = self.quality
+        q.pop('high_cardinality_columns')
+        columns = {s: gate.read_columns(FIXTURE / f) for s, f in q['splits'].items()}
+        report = gate.Report(FIXTURE)
+        gate.check_leakage(FIXTURE, q, report, columns)
+        self.assertTrue(report.ok, report.failed_checks)
+        observed = next(r for r in report.results if r['check'] == 'leakage.no_single_column_determines_the_target')
+        self.assertIn('response_datetime', {r['column'] for r in observed['evidence']['high_cardinality_levels']})
+        q['carry_columns'] = []
+        q['high_cardinality_columns'] = ['response_datetime']
+        report = gate.Report(FIXTURE)
+        gate.check_leakage(FIXTURE, q, report, columns)
+        self.assertIn('leakage.declared_columns', report.failed_checks)
 
 
 class Cohort(unittest.TestCase):

@@ -68,7 +68,7 @@ class ClaimContractTests(unittest.TestCase):
             report = json.loads(p.read_text()); report['gate_version'] = '1.6.0'
             p.write_text(json.dumps(report))
             self.assertTrue(compute(root, qualification=p, historical=True)['historical_only'])
-            with self.assertRaisesRegex(ValueError, 'passing gate 1.6.1'):
+            with self.assertRaisesRegex(ValueError, 'passing gate 1.6.2'):
                 compute(root, qualification=p)
 
     def test_failed_gate_cannot_generate_new_claims_receipt(self):

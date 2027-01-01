@@ -56,15 +56,7 @@ def persistence_predictions(training, validation, prior, direction=1):
         'method': 'Training min/max ranking; missing history or no varying training range uses training label prior. Not fitted calibration.'}
 
 
-def measured_cardinality(path, names, gate):
-    """Use only previously declared inputs. No label statistics or role inference."""
-    _, columns = gate.read_columns(path)
-    return {name for name in names.intersection(columns)
-            if gate.numeric_scores(columns[name]) is None
-            and len(set(columns[name])) > max(1, len(columns[name]) // gate.MIN_GROUP_FOR_CATEGORICAL)}
-
-
-def finalize(extract, descriptor, source, *, gate):
+def finalize(extract, descriptor, source):
     quality = dict(descriptor['quality'])
     quality['name'] = source['dataset_id']
     quality['positive_label'] = 1
@@ -102,12 +94,6 @@ def finalize(extract, descriptor, source, *, gate):
             rows[split] = count
             rates[split] = positives / count if count else 0
             quality['positive_events'][split] = {'positives': positives, 'distinct_events': len(events)}
-    inputs = set(quality['features']) | set(quality.get('carry_columns', []))
-    inputs.difference_update(quality['id_columns'], [quality['target']])
-    high = set()
-    for relative in quality['splits'].values():
-        high.update(measured_cardinality(extract / relative, inputs - high, gate))
-    quality['high_cardinality_columns'] = sorted(high)
     write(extract / 'quality.json', quality)
     write(extract / 'meta.json', {'name': source['dataset_id'], 'description': source['task']['question'],
           'target': quality['target'], 'positive_label': 1, 'id_columns': quality['id_columns'],
@@ -217,11 +203,8 @@ def main():
             'evidence_sha256': sha(out / 'source-checks.json')}
     if not (cache / 'sources.json').is_file():
         raise ValueError('No source retrieval provenance recorded')
+    quality = finalize(extract, descriptor, source)
     gate = workspace / 'qualify_dataset.py'
-    spec = importlib.util.spec_from_file_location('worker_gate', gate)
-    qualifier = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(qualifier)
-    quality = finalize(extract, descriptor, source, gate=qualifier)
     subprocess.run([sys.executable, str(gate), str(extract), '--record-battery', '--json',
                     '--report', str(out / 'qualification.json')], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([sys.executable, str(gate), '--accept', str(out / 'qualification.json'), str(extract)], check=True)

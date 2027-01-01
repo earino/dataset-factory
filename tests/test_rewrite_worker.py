@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 from factory import automatic_publication, construction, worker
 from factory.common import FactoryError, read_json, write_json
-from factory.construction import _declaration_gate
 from workers import dataset_package, dataset_run, executor, get_dataset, release_publish, source_io
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,8 +54,7 @@ class RewriteWorkerTests(unittest.TestCase):
             quality = read_json(extract / 'quality.json')
             quality['event_key_column'] = 'incident_number'
             quality = dataset_run.finalize(extract, {'quality': quality},
-                {'dataset_id': 'counter-fixture', 'task': {'question': 'fixture', 'split_policy': 'fixture'}},
-                gate=_declaration_gate())
+                {'dataset_id': 'counter-fixture', 'task': {'question': 'fixture', 'split_policy': 'fixture'}})
             spec = importlib.util.spec_from_file_location('counter_gate',
                 ROOT / 'skills/dataset-qualification/scripts/qualify_dataset.py')
             gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
@@ -74,7 +72,7 @@ class RewriteWorkerTests(unittest.TestCase):
             (extract / 'public/train.csv').write_text('id,target\na,1\n')
             with self.assertRaisesRegex(ValueError, "train: declared columns .*ksi.*CSV headers .*target"):
                 dataset_run.finalize(extract, {'quality': {'target': 'ksi', 'event_key_column': 'id'}},
-                                     {'dataset_id': 'schema-mismatch'}, gate=_declaration_gate())
+                                     {'dataset_id': 'schema-mismatch'})
             self.assertFalse((extract / 'quality.json').exists())
             self.assertFalse((extract / 'meta.json').exists())
 
@@ -135,7 +133,7 @@ class RewriteWorkerTests(unittest.TestCase):
                       'task': {'question': 'Software fixture', 'prediction_time': 'Synthetic',
                                'split_policy': 'Synthetic fixed windows'}, 'limitations': ['Synthetic test only']}
             descriptor = {'quality': quality, 'references': {}}
-            dataset_run.finalize(extract, descriptor, source, gate=_declaration_gate())
+            dataset_run.finalize(extract, descriptor, source)
             gate = ROOT / 'skills/dataset-qualification/scripts/qualify_dataset.py'
             result = subprocess.run([sys.executable, str(gate), str(extract), '--record-battery', '--json',
                                      '--report', str(out / 'qualification.json')], capture_output=True, text=True)

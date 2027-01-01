@@ -67,7 +67,10 @@ instant, and the selection fields/rule; the evaluation contract and semantic rev
 still govern applicability and outcome conditioning. This does not excuse known
 late features, statistical-release evidence, future-period selection, historical
 forecasting evidence, or any leakage check. Do not invent zero-day lags to fit a
-periodic descriptor. New receipts require 1.6.1; historical 1.6.0 reports remain evidence.
+periodic descriptor. Gate 1.6.2 records high cardinality during the existing scan.
+Every non-target header needs a role in features, id_columns or carry_columns.
+The legacy high_cardinality_columns list grants no role. New receipts require 1.6.2.
+Earlier 1.6 reports remain historical evidence.
 
 Make the worker entrypoint's order explicit: **construct → qualify → accept exact
 bytes → score → report**. Stop before scoring on any failed stage. Construction may
@@ -283,8 +286,9 @@ column is absent from `FEATURES` - and the file still contains it. The gate repo
 
 - **Unique-valued columns are not leaks by themselves.** An id or a free timestamp reaches
   perfect AUC by memorising one row per level; those are reported as `high_cardinality` and
-  must be *declared*, not mistaken for leaks. A categorical column is scored only when every
-  level carries at least five rows.
+  still need a declared role. The rate test skips nonnumeric columns when the number of
+  levels exceeds max(1, floor(rows / 5)). The report lists each skipped column and split.
+  The answer-source exclusion and exact recovery checks still apply.
 - **The label source must be absent from the CSVs, not merely un-listed.** Record it in
   `label_source_columns`, keep it in the exclusion list, and assert its absence in the written
   files. Keeping it *in the manifest* for provenance is fine; in a CSV it is fatal.

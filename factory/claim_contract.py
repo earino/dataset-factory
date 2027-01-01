@@ -50,7 +50,7 @@ def qualification_binding(package, path, *, historical=False):
             and all(r.get('ok') is True for r in results)
             and mandatory <= {r.get('check') for r in results})
     from .qualification_receipt import GATE_VERSION
-    versions = {'1.6.0', GATE_VERSION} if historical else {GATE_VERSION}
+    versions = {'1.6.0', '1.6.1', GATE_VERSION} if historical else {GATE_VERSION}
     if report.get('gate_version') not in versions or (not historical and not passed):
         raise ValueError(f'new package claims require passing gate {GATE_VERSION} qualification')
     for key in ('train','eval','holdout','meta.json','quality.json'):

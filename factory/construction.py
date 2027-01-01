@@ -151,7 +151,8 @@ def _declaration_gate():
     path = Path(__file__).resolve().parents[1] / 'skills/dataset-qualification/scripts/qualify_dataset.py'
     spec = importlib.util.spec_from_file_location('construction_declaration_gate', path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Keep the reviewed skill tree free of interpreter cache files.
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 

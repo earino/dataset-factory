@@ -286,7 +286,6 @@ class GateOnGeneratedOutput(unittest.TestCase):
         for check in ("leakage.declared_columns",
                       "leakage.answer_source_absent",
                       "leakage.no_single_column_determines_the_target",
-                      "leakage.high_cardinality_declared",
                       "timing.prediction_time_declared",
                       "timing.no_post_hoc_feature",
                       "timing.label_source_is_not_a_feature",

@@ -63,7 +63,7 @@ except ModuleNotFoundError:
     from factory import leakage_battery as battery
     from factory.artifact_scrub import scan_tree
 
-GATE_VERSION = "1.6.1"
+GATE_VERSION = "1.6.2"
 
 MIN_GROUP_FOR_CATEGORICAL = 5
 MIN_EVAL_POSITIVES = 30
@@ -211,7 +211,7 @@ def check_leakage(dataset: Path, quality: dict, report: Report,
     for fieldnames, _ in columns_by_split.values():
         shipped |= set(fieldnames)
     declared = set(quality.get("features", [])) | set(quality.get("carry_columns", [])) \
-        | set(quality.get("id_columns", [])) | set(quality.get("high_cardinality_columns", [])) \
+        | set(quality.get("id_columns", [])) \
         | {target}
     undeclared = sorted(shipped - declared)
     report.add("leakage.declared_columns",
@@ -266,16 +266,8 @@ def check_leakage(dataset: Path, quality: dict, report: Report,
                     + ", ".join(sorted({f"{o['column']}@{o['split']}" for o in offenders})),
                {"offenders": offenders,
                 "high_cardinality": sorted({f"{h['column']}@{h['split']}" for h in high_card}),
+                "high_cardinality_levels": high_card,
                 "missing_splits": missing})
-
-    declared_free = set(quality.get("id_columns", [])) | set(quality.get("high_cardinality_columns", []))
-    undeclared_ids = sorted({h["column"] for h in high_card if h["column"] not in declared_free})
-    report.add("leakage.high_cardinality_declared",
-               not undeclared_ids,
-               "high-cardinality columns are declared as identifiers or free fields"
-               if not undeclared_ids
-               else f"high-cardinality columns are undeclared: {undeclared_ids}",
-               {"undeclared": undeclared_ids, "declared": sorted(declared_free)})
 
 
 def check_declarations(quality, report, *, contract=True, timing=True):

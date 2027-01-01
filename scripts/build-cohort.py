@@ -17,6 +17,7 @@ def measure(db, after):
     n = sum(counts.values())
     complete = len(rows) == 50 and not pending
     return dict(after=after, builds=len(rows), pending=pending, complete=complete,
+                build_statuses=dict(Counter(status for _, status in rows)),
                 first_attempts=n, first_statuses=dict(counts), first_done=counts['done'],
                 first_success_rate=counts['done'] / n if n and complete else None)
 

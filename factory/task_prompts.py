@@ -207,8 +207,8 @@ declared ID, time, feature and carry-column names. Nothing renames columns for y
 List time_column and event_key_column in carry_columns unless already IDs or
 features. Use actual header strings in all column lists. Never ship any raw
 label_source_columns or post_hoc_columns, even as IDs or carry columns. Give
-the derived binary target its own name. The worker measures high_cardinality_columns
-for declared features and carry columns. That list cannot authorize extra headers.
+the derived binary target its own name. The gate measures cardinality. Omit
+high_cardinality_columns. It cannot authorize extra headers.
 No metrics, training, qualification or packaging in this function. Return a nonempty
 list of source checks: [{"check":"what was checked", "observed":"actual value",
 "expected":"publisher evidence or rule", "passed":true}]. Assert failures.
